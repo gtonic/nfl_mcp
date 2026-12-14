@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Playoff bracket view.** `get_playoff_bracket` returns `view` next to
+  Sleeper's raw list: rounds with their fantasy week, each game's teams by
+  name and seed (or "winner of match 2 (LiztoWin vs HoustonRoughneck)"),
+  winners and losers once decided, and with the new `my_roster_id`
+  `my_status` (bye / alive / eliminated / champion / out) and `my_next`
+  {round, week, opponent | opponent_from}. Seeds follow wins, then points
+  for.
+- **`get_playoff_odds` after the regular season.** Once no regular-season
+  week is left it returns the final seeds (`regular_season_complete`,
+  `seed`, `points_for`) with the bracket view instead of "can't be computed
+  yet". When every NFL game of the current week is final but Sleeper has not
+  booked it, the week's scores are counted (`folded_week`): the Monday after
+  week 14 2026 showed 9-4 and simulated the finished week again. New
+  `weeks_remaining`; `games_remaining` stays the matchup count, and the
+  message says both.
+
 - **Statuses carried over from a game already played** (`status_carryover`):
   Sleeper's `injury_status` and the ESPN report's status are set for one game
   and are not cleared when it ends. From a team's kickoff until its next
@@ -186,6 +202,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Thursday defense (ROS 0.0, "already played") was read as not playing and
   reported as a DEF hole for the week; he now fills it (`already_played` on
   the lineup row) and the week's total counts what is left to play.
+- **Inactives: carried-over roster flags are not listed as inactives.**
+  ESPN game-roster flags the previous game also carried, with nothing
+  backing them, moved from `inactives` (as `official: false`) to a new
+  `unconfirmed_flags` list; `my_starters` has a `likely_active` bucket for a
+  starter whose only mark is such a flag on a team whose list is out (Tee
+  Higgins, week 14 2026: on the at-risk list next to a complete CIN list
+  that did not name him; he played). `at_risk` keeps the row's own `basis`.
+- **Inactives: ESPN's seeded game roster is not a published list.** A game
+  roster with no inactive at all, or whose every flag is the previous game's
+  and unbacked, stays pending: before, it made the team "complete" and
+  everyone on it "confirmed active" (Brock Bowers, week 11 2026, minutes
+  before he was ruled inactive).
+- **Lineup reasoning: a rest DNP week is not a practice warning.** With a
+  `practice_note` (no injury, no designation on the final report) the week
+  scores as a full one and reads "rest ... expected to play" instead of
+  "⚠️ Did not practice" (Stefon Diggs, weeks 11–14 2026).
 - **Waiver drops: the backup of an at-risk starter is kept.** A bench
   player with the same team and position as a starter who is questionable /
   doubtful / out or did not practise last is not offered as the drop
