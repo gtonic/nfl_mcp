@@ -206,6 +206,13 @@ def _outvalues(target: dict, drop: dict) -> bool:
     lineup gain.
     """
     target_ros, drop_ros = _ros_of(target), _ros_of(drop)
+    cross = (target.get("position") and drop.get("position")
+             and target.get("position") != drop.get("position"))
+    if cross and _value_of(target) > 0 and _value_of(drop) > 0:
+        # Raw ROS points do not compare across positions: a backup QB's 135
+        # in a one-QB league "beat" a 55-point RB the lineup actually uses.
+        # The market value prices the position (and the league's QB format).
+        return _value_of(target) > _value_of(drop)
     if target_ros is not None and drop_ros is not None:
         # Rest-of-season points, when both are projected, are the direct
         # measure of "worth more from here on" in this league's scoring.
@@ -254,7 +261,8 @@ def _pair_drop(target: dict, players: list[dict], slots: dict[str, int],
     same_position = {
         str(p.get("player_id")) for p in players if p.get("position") == target.get("position")
     }
-    protected = (set_starters - same_position) | (locked_ids or set())
+    handcuffs = _at_risk_handcuffs(players, slots, set_starters)
+    protected = (set_starters - same_position) | (locked_ids or set()) | set(handcuffs)
     for candidate in _droppable([*players, target], slots, protected):
         if candidate.get("player_id") == target.get("player_id"):
             continue
@@ -268,10 +276,51 @@ def _pair_drop(target: dict, players: list[dict], slots: dict[str, int],
                 f"Drop {candidate['name']} ({_worth_text(candidate, points=True)}) — "
                 f"worth less than {target['name']} ({_worth_text(target) or 'more'})." + why)
         break  # the least-valuable bench player is worth more; the rest are too
+    if locked_ids:
+        # Would a player whose game has started be the drop? Then the move
+        # exists, just not until his game ends -- say so instead of "nobody
+        # is worth less".
+        unlocked = (set_starters - same_position) | set(handcuffs)
+        for candidate in _droppable([*players, target], slots, unlocked):
+            if candidate.get("player_id") == target.get("player_id"):
+                continue
+            if str(candidate.get("player_id")) in locked_ids and _outvalues(target, candidate):
+                return None, (
+                    f"Drop {candidate['name']} once his game is over — he is the drop, but a "
+                    "player whose game has started cannot be dropped until then.")
+            break
     return None, (
         f"Nobody on your bench is worth less than {target['name']} rest-of-season "
         "— a one-week pickup at best, not worth a permanent drop."
     )
+
+
+def _at_risk_handcuffs(players: list[dict], slots: dict[str, int],
+                       set_starters: set[str]) -> dict[str, str]:
+    """``{bench player id: starter name}`` for the backups of an at-risk
+    starter: same team and position as a starter (set or in the best lineup)
+    who is questionable / doubtful / out, or did not practise last. Not
+    droppable while the starter's week is open: week 14 2026, Friday, the
+    waiver tool paired Kyle Monangai with dropping Sione Vaki while Jahmyr
+    Gibbs had two DNPs -- Gibbs sat, Vaki started."""
+    from .late_risk import _practice
+    from .projections import availability
+    lineup = {id(p) for p in starting_lineup(players, slots)}
+    starters = [p for p in players
+                if id(p) in lineup or str(p.get("player_id")) in set_starters]
+    at_risk = [s for s in starters
+               if availability(s.get("injury_status")) != "healthy"
+               or _practice(s)[0] == "DNP"]
+    out: dict[str, str] = {}
+    for s in at_risk:
+        for p in players:
+            if p is s or id(p) in lineup or str(p.get("player_id")) in set_starters:
+                continue
+            if (p.get("team") and p.get("team") == s.get("team")
+                    and p.get("position") == s.get("position")
+                    and p.get("position") in ("QB", "RB", "WR", "TE")):
+                out[str(p.get("player_id"))] = s.get("name") or s.get("player_name") or ""
+    return out
 
 
 async def _attach_ros(players: list[dict], league: dict, season: int, week: int, db,
