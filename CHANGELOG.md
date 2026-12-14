@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Playoff bracket view.** `get_playoff_bracket` returns `view` next to
+  Sleeper's raw list: rounds with their fantasy week, each game's teams by
+  name and seed (or "winner of match 2 (LiztoWin vs HoustonRoughneck)"),
+  winners and losers once decided, and with the new `my_roster_id`
+  `my_status` (bye / alive / eliminated / champion / out) and `my_next`
+  {round, week, opponent | opponent_from}. Seeds follow wins, then points
+  for.
+- **`get_playoff_odds` after the regular season.** Once no regular-season
+  week is left it returns the final seeds (`regular_season_complete`,
+  `seed`, `points_for`) with the bracket view instead of "can't be computed
+  yet". When every NFL game of the current week is final but Sleeper has not
+  booked it, the week's scores are counted (`folded_week`): the Monday after
+  week 14 2026 showed 9-4 and simulated the finished week again. New
+  `weeks_remaining`; `games_remaining` stays the matchup count, and the
+  message says both.
+
 - **Statuses carried over from a game already played** (`status_carryover`):
   Sleeper's `injury_status` and the ESPN report's status are set for one game
   and are not cleared when it ends. From a team's kickoff until its next

@@ -63,12 +63,29 @@ async def get_matchups(league_id: str, week: int) -> dict:
 
 
 @timing_decorator("get_playoff_bracket", tool_type="sleeper")
-async def get_playoff_bracket(league_id: str, bracket_type: str = "winners") -> dict:
-    """Get playoff bracket (winners or losers) with validation."""
+async def get_playoff_bracket(league_id: str, bracket_type: str = "winners",
+                              my_roster_id: int | None = None) -> dict:
+    """Get the playoff bracket (winners or losers).
+
+    Returns Sleeper's raw `playoff_bracket` plus `view`: rounds with their
+    fantasy week, each game's teams by name and seed (or where a team comes
+    from: "winner of match 2 (X vs Y)"), winners/losers once decided, and --
+    with `my_roster_id` -- `my_status` (bye / alive / eliminated / champion /
+    out) and `my_next` {round, week, opponent | opponent_from}.
+    """
     try:
         league_id = validate_string_input(league_id, 'league_id', max_length=20, required=True)
         bracket_type = validate_string_input(bracket_type, 'bracket_type', max_length=10, required=False)
-        return await sleeper_tools.get_playoff_bracket(league_id, bracket_type)
+        if my_roster_id is not None:
+            my_roster_id = validate_numeric_input(my_roster_id, min_val=1, max_val=32, required=False)
+        out = await sleeper_tools.get_playoff_bracket(league_id, bracket_type)
+        if out.get("success") and out.get("playoff_bracket"):
+            from .. import playoff_tools
+            view = await playoff_tools.describe_bracket(league_id, bracket_type or "winners",
+                                                        my_roster_id)
+            if view:
+                out["view"] = view
+        return out
     except ValueError as e:
         return {"playoff_bracket": None, "bracket_type": bracket_type, "success": False, "error": f"Invalid input: {e!s}"}
 
