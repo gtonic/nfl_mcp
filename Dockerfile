@@ -27,7 +27,7 @@ RUN apt-get update \
 
 # Build into a self-contained virtualenv we can copy wholesale to the runtime
 # stage. The venv's interpreter symlinks resolve identically there because the
-# runtime stage uses the same python:3.14-slim base.
+# runtime stage uses the same python:3.15-slim base.
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
