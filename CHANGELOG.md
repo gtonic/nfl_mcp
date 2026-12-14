@@ -172,6 +172,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **ROS: a return date on the next game day no longer costs that game.**
+  `_weeks_from_return_date` counted days from today, and `expected_absence`
+  made every Out miss at least one game, so a Monday report with ESPN's return
+  date on next Sunday priced the game he is back for at 0.0 (Jahmyr Gibbs and
+  D'Andre Swift, week 15 2026). Games are now counted from the weekend's
+  Sunday, a game on the return date is played, and where the schedule cache
+  has the team's kickoff the US Eastern game day decides per week (a
+  Monday-night return game counts as played).
+- **ROS: Doubtful with a multi-week reading is priced like Out.** A Doubtful
+  player whose news or report says "week-to-week" / "multiple weeks" (or a
+  recent `week_to_week` news flag, or a stated length) now misses those games
+  in ROS; before he had full points from next week (A.J. Brown, week 12
+  2026). An Out with a recent `week_to_week` flag counts two games.
+
 - **`get_streaming_options` listed a rostered Washington defense as a free
   agent**: availability tested the row's canonical team code (`WSH`) against
   the league's rostered Sleeper ids, and Sleeper keys that one defense `WAS`.
