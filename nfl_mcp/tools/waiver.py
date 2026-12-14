@@ -231,7 +231,8 @@ async def get_handcuff_map(league_id: str, roster_id: int) -> dict:
 
 
 @timing_decorator("get_player_ownership", tool_type="waiver")
-async def get_player_ownership(league_id: str, players: list[str]) -> dict:
+async def get_player_ownership(league_id: str, players: list[str],
+                               roster_id: int | None = None) -> dict:
     """Who has these players in a league: rostered (by whom, IR/taxi), free agent or on waivers.
 
     Use this — not search_athletes / get_rosters by hand — for "is X a free
@@ -246,6 +247,10 @@ async def get_player_ownership(league_id: str, players: list[str]) -> dict:
     Parameters:
         league_id: Sleeper league id
         players: player names (up to 25), e.g. ["Tyreek Hill", "Zay Flowers"]
+        roster_id (optional): your roster -- adds `your_roster` {open_spots,
+            droppable_now, locked, can_add_now, unlocks_at_local?, note} and,
+            when nobody can be dropped yet, `add_blocked` on each unrostered
+            player (an "instant add" that has to wait for the week to roll over)
 
     Returns: {
         players [{query, name, player_id, position, team ("FA" without an NFL
@@ -270,7 +275,10 @@ async def get_player_ownership(league_id: str, players: list[str]) -> dict:
         players = [players]
     players = [validate_string_input(p, 'player_name', max_length=100, required=True)
                for p in (players or []) if isinstance(p, str) and p.strip()]
-    return await ownership_tools.get_player_ownership(league_id=league_id, players=players)
+    if roster_id is not None:
+        roster_id = validate_numeric_input(roster_id, min_val=1, max_val=32, required=False)
+    return await ownership_tools.get_player_ownership(league_id=league_id, players=players,
+                                                      roster_id=roster_id)
 
 
 @timing_decorator("audit_ir_slots", tool_type="waiver")

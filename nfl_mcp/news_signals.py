@@ -333,6 +333,17 @@ PATTERNS: dict[str, tuple[str, ...]] = {
     ),
     # Whether he plays is settled on game day: a game-time decision, a
     # status confirmed with the inactives 90 minutes before kickoff.
+    # A game designation reported in the news: "was added to the injury
+    # report Saturday", "is listed as questionable for Sunday night". Read by
+    # `injury_match.designation_cleared_by`: one dated after the team's final
+    # report is a later addition, not a leftover (Freiermuth, week 10 2026).
+    "designated": (
+        r"\badded to (?:the|\w+'s?) injury report\b",
+        r"\b(?:listed|designated|tagged) (?:as )?(?:questionable|doubtful)\b",
+        r"\b(?:is|was|will be|has been|now) (?:officially )?(?:questionable|doubtful) "
+        r"(?:for|to (?:play|suit up|return))\b",
+        r"\b(?:carries|carrying|with) (?:a|the) (?:questionable|doubtful) (?:tag|designation)\b",
+    ),
     "game_time_decision": (
         r"\bgame-?time decisions?\b",
         r"\b90 minutes before (?:kickoff|the game|game ?time|sunday's|monday's|thursday's|"
@@ -366,7 +377,7 @@ PATTERNS: dict[str, tuple[str, ...]] = {
 # Flags a negation just before the phrase cancels ("won't be benched",
 # "isn't expected to start", "hasn't been ruled out", "has yet to be ruled
 # out"). `unlikely_to_play` carries its negation in the phrase itself.
-NEGATABLE = {"benched", "committee", "lead_role", "limited_snaps", "expected_to_play",
+NEGATABLE = {"benched", "committee", "lead_role", "limited_snaps", "expected_to_play", "designated",
              "week_to_week", "ruled_out", "designated_to_return", "practice_progress",
              "inactive_healthy_scratch", "multi_week_absence", "snap_share_drop",
              "game_time_decision"}
@@ -479,6 +490,8 @@ EFFECTS: dict[str, dict[str, float]] = {
     # A share of the snaps that fell: the trailing volume overstates him.
     "snap_share_drop": {"model_mult": 0.92, "confidence": -5},
     "game_time_decision": {"model_mult": 1.0, "confidence": -3},
+    # Information for the designation reading only; the status prices it.
+    "designated": {"model_mult": 1.0, "confidence": 0},
 }
 # Flags whose multiplier `role_shift`'s lost role already prices (the model
 # reweights its volume from the break week): confidence only then.
@@ -487,7 +500,7 @@ ROLE_LOSS_FLAGS = {"benched", "committee", "snap_share_drop"}
 AVAILABILITY_FLAGS = {"expected_to_play", "unlikely_to_play", "ruled_out", "game_time_decision"}
 # Flags about one week's game (read from this week's items only): the
 # availability flags, a return to practice, a healthy scratch.
-GAME_FLAGS = AVAILABILITY_FLAGS | {"practice_progress", "inactive_healthy_scratch"}
+GAME_FLAGS = AVAILABILITY_FLAGS | {"practice_progress", "inactive_healthy_scratch", "designated"}
 MIN_MODEL_MULT = 0.80
 MAX_CONFIDENCE_SWING = 10
 

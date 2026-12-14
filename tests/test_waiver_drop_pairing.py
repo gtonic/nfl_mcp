@@ -59,3 +59,27 @@ def test_a_locked_drop_is_named_with_when():
     roster = [p for p in _roster() if p["name"] != "Okonkwo"]
     drop, note = _pair_drop(TARGET, roster, SLOTS, set(), 0, locked_ids={"Vaki"})
     assert drop is None and "once his game is over" in note and "Vaki" in note
+
+
+def _w(pid, pos, team, weekly, **kw):
+    return {"player_id": pid, "name": pid, "position": pos, "team": team,
+            "projected_points": weekly[15], "value": None, "ros_total": sum(weekly.values()),
+            "ros_weekly": weekly, **kw}
+
+
+def test_cross_position_without_market_value_uses_the_lineup():
+    """No market value on either side: a QB2 behind a starter adds nothing to
+    the lineup, the RB in the FLEX does -- raw ROS (QB2 51 > RB 27) used to
+    pair them."""
+    slots = {"QB": 1, "RB": 1, "FLEX": 1}
+    roster = [_w("QB1", "QB", "A", {15: 20, 16: 20, 17: 20}),
+              _w("RB1", "RB", "B", {15: 15, 16: 15, 17: 15}),
+              _w("RB2", "RB", "C", {15: 9, 16: 9, 17: 9}),
+              _w("WR9", "WR", "D", {15: 1, 16: 1, 17: 1})]
+    qb2 = _w("QB2", "QB", "E", {15: 17, 16: 17, 17: 17})
+    drop, note = _pair_drop(qb2, roster, slots, set(), 0)
+    assert drop is None and "Nobody" in note
+    # A receiver who would start in the FLEX over the WR9 is a real gain.
+    wr = _w("WR5", "WR", "F", {15: 12, 16: 12, 17: 12})
+    drop, _ = _pair_drop(wr, roster, slots, set(), 0)
+    assert drop is not None and drop["name"] in ("WR9", "RB2")

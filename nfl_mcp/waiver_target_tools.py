@@ -197,7 +197,32 @@ def _droppable(players: list[dict], slots: dict[str, int],
     return [{**p, "keep_score": keep[id(p)]} for p in bench]
 
 
-def _outvalues(target: dict, drop: dict) -> bool:
+def _lineup_net(target: dict, drop: dict, players: list[dict],
+                slots: dict[str, int]) -> float | None:
+    """Rest-of-season points the best lineup gains by swapping `drop` for
+    `target`, week by week from the ROS weekly points (``ros_weekly``); None
+    without them. The lineup decides, so a QB2 behind a starter is worth what
+    he would start, not his raw ROS total."""
+    from .lineup_slots import expand_slots, optimal_lineup
+    if not target.get("ros_weekly") or not drop.get("ros_weekly"):
+        return None
+    slot_list = expand_slots(slots)
+    weeks = sorted({int(w) for w in target["ros_weekly"]} | {int(w) for w in drop["ros_weekly"]})
+    after = [p for p in players if p is not drop and p.get("player_id") != drop.get("player_id")]
+    after.append(target)
+    net = 0.0
+    for w in weeks:
+        def pts(p, w=w):
+            weekly = p.get("ros_weekly") or {}
+            return float(weekly.get(w, weekly.get(str(w), 0.0)) or 0.0)
+        before = sum(pts(p) for p in optimal_lineup(players, slot_list, value=pts) if p)
+        later = sum(pts(p) for p in optimal_lineup(after, slot_list, value=pts) if p)
+        net += later - before
+    return round(net, 1)
+
+
+def _outvalues(target: dict, drop: dict, players: list[dict] | None = None,
+               slots: dict[str, int] | None = None) -> bool:
     """Whether a claim is worth more than the player it would cost.
 
     Rest-of-season value decides, because a drop is permanent and this week's
@@ -213,6 +238,12 @@ def _outvalues(target: dict, drop: dict) -> bool:
         # in a one-QB league "beat" a 55-point RB the lineup actually uses.
         # The market value prices the position (and the league's QB format).
         return _value_of(target) > _value_of(drop)
+    if cross and players is not None and slots:
+        # No market value on one side: what the lineup gains over the rest of
+        # the season, not raw ROS points across positions.
+        net = _lineup_net(target, drop, players, slots)
+        if net is not None:
+            return net > 0
     if target_ros is not None and drop_ros is not None:
         # Rest-of-season points, when both are projected, are the direct
         # measure of "worth more from here on" in this league's scoring.
@@ -266,7 +297,7 @@ def _pair_drop(target: dict, players: list[dict], slots: dict[str, int],
     for candidate in _droppable([*players, target], slots, protected):
         if candidate.get("player_id") == target.get("player_id"):
             continue
-        if _outvalues(target, candidate):
+        if _outvalues(target, candidate, players, slots):
             role = candidate.get("role_security") or {}
             why = (f" Role {role['label']}: {role['reasons'][0]}."
                    if role.get("score", 0) < 0 and role.get("reasons") else "")
@@ -284,7 +315,8 @@ def _pair_drop(target: dict, players: list[dict], slots: dict[str, int],
         for candidate in _droppable([*players, target], slots, unlocked):
             if candidate.get("player_id") == target.get("player_id"):
                 continue
-            if str(candidate.get("player_id")) in locked_ids and _outvalues(target, candidate):
+            if str(candidate.get("player_id")) in locked_ids and _outvalues(
+                    target, candidate, players, slots):
                 return None, (
                     f"Drop {candidate['name']} once his game is over — he is the drop, but a "
                     "player whose game has started cannot be dropped until then.")
@@ -348,6 +380,8 @@ async def _attach_ros(players: list[dict], league: dict, season: int, week: int,
         entry = by_id.get(str(p.get("player_id")))
         if entry:
             p["ros_total"] = entry["total_points"]
+            if entry.get("weekly_points"):
+                p["ros_weekly"] = entry["weekly_points"]
     return bool(by_id)
 
 
