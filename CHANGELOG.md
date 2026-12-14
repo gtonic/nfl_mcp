@@ -188,6 +188,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Waiver drops: the backup of an at-risk starter is kept.** A bench
+  player with the same team and position as a starter who is questionable /
+  doubtful / out or did not practise last is not offered as the drop
+  (`_at_risk_handcuffs`). Week 14 2026, Friday: Kyle Monangai was paired with
+  dropping Sione Vaki while Jahmyr Gibbs had two DNPs; Gibbs sat, Vaki
+  started.
+- **Waiver drops: no raw ROS comparison across positions.** When the add and
+  the drop play different positions and both have a market value, the value
+  decides (it prices the position and the league's QB format); a speculative
+  QB2 at 135 ROS no longer costs a 55-ROS RB the lineup uses.
+- **Waiver drops: a drop that is only locked is named.** When the drop
+  would be a player whose game has started, `drop_note` says to drop him once
+  his game is over instead of "nobody on your bench is worth less" (`add_now`
+  already skips such a move).
+
 - **`analyze_lineup`: a swap is measured against keeping the late-swap
   option.** Benching an at-risk starter (questionable, news) for a player
   whose game locks before the starter's inactives used to count only the
