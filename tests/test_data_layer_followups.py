@@ -92,7 +92,9 @@ class TestReturnDate:
         weeks, reason = ros.expected_absence(inp["injury"]["status"] or "Out",
                                              return_date=inp["injury"]["return_date"],
                                              today=date(2026, 10, 8))
-        assert weeks == 2 and "return date" in reason
+        # Thursday 10-08 to Sunday 10-18: the 10-11 game is missed, he is back
+        # for the 10-18 one.
+        assert weeks == 1 and "return date" in reason
 
     def test_pup_since_preseason_has_served_the_minimum(self):
         """Zach Charbonnet, week 6: on PUP since camp, no placement recorded,
