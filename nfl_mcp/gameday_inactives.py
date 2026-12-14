@@ -829,6 +829,18 @@ def _apply_rosters(result: dict, db, rosters: dict[str, tuple[list | None, str]]
             stale.append(team)
         if entries is None:
             continue
+        prior = priors.get(team)
+        flagged = [r for r in entries if r["inactive"]]
+        if not flagged or (prior is not None and all(r["espn_id"] in prior for r in flagged) \
+                and not any(backing.verdict(r["espn_id"], [r["name"]], team, None)[0]
+                            for r in flagged)):
+            # No inactive at all (a real list always has some), or every flag
+            # is the previous game's and nothing backs one: ESPN's
+            # copy seeded from that game, not this game's list (week 11 2026:
+            # LV "published" with no real inactive, Bowers read as active
+            # minutes before he was ruled inactive). Not complete yet.
+            pending.append(team)
+            continue
         complete.append(team)
         seen_at = roster_first_seen(ids[team]["event_id"], ids[team]["team_id"])
         active = []
@@ -841,7 +853,6 @@ def _apply_rosters(result: dict, db, rosters: dict[str, tuple[list | None, str]]
             if not r["inactive"]:
                 active.append({"player_id": athlete.get("id"), "player_name": name})
                 continue
-            prior = priors.get(team)
             if prior is None or r["espn_id"] in prior:
                 backed, inj_status = backing.verdict(r["espn_id"], [name, r["name"]], team,
                                                  athlete.get("id"))

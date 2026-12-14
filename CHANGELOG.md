@@ -172,6 +172,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Inactives: carried-over roster flags are not listed as inactives.**
+  ESPN game-roster flags the previous game also carried, with nothing
+  backing them, moved from `inactives` (as `official: false`) to a new
+  `unconfirmed_flags` list; `my_starters` has a `likely_active` bucket for a
+  starter whose only mark is such a flag on a team whose list is out (Tee
+  Higgins, week 14 2026: on the at-risk list next to a complete CIN list
+  that did not name him; he played). `at_risk` keeps the row's own `basis`.
+- **Inactives: ESPN's seeded game roster is not a published list.** A game
+  roster with no inactive at all, or whose every flag is the previous game's
+  and unbacked, stays pending: before, it made the team "complete" and
+  everyone on it "confirmed active" (Brock Bowers, week 11 2026, minutes
+  before he was ruled inactive).
+- **Lineup reasoning: a rest DNP week is not a practice warning.** With a
+  `practice_note` (no injury, no designation on the final report) the week
+  scores as a full one and reads "rest ... expected to play" instead of
+  "⚠️ Did not practice" (Stefon Diggs, weeks 11–14 2026).
 - **Waiver drops: the backup of an at-risk starter is kept.** A bench
   player with the same team and position as a starter who is questionable /
   doubtful / out or did not practise last is not offered as the drop
