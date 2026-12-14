@@ -172,6 +172,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **News: practice-rep management is not a game snap count.** A
+  `limited_snaps` hit that names reps or a workload (not snaps / a pitch
+  count) in a sentence about practice or a practice day is dropped: "could
+  have his reps managed Thursday and/or Friday" gave Joe Burrow a 0.9
+  snap-risk flag and a 6.4 floor in week 14 2026. Snap counts on game day
+  ("Thursday night's game" included) still flag.
+- **News: a bigger share is not a committee.** A `committee` hit in a
+  sentence about more touches / carries / usage for him ("dictating the
+  rotation", "the potential usage increase") is dropped (Omarion Hampton,
+  week 10 2026).
+
 - **`get_streaming_options` listed a rostered Washington defense as a free
   agent**: availability tested the row's canonical team code (`WSH`) against
   the league's rostered Sleeper ids, and Sleeper keys that one defense `WAS`.
