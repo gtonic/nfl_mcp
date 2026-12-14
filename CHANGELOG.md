@@ -188,6 +188,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Matchup tiers as text.** "elite" names the defense (top 5 against the
+  position); a ROS reason "elite matchup" read as a good thing for the player
+  (Mike Evans vs KC). Text now uses `matchup_tools.tier_label` ("very tough
+  matchup", "tough matchup", ..., "smash matchup"): ROS weekly reasons,
+  the matchup message, and a new `matchup_label` next to `matchup_tier` in
+  `analyze_lineup`. The tier values are unchanged.
+- **`get_streaming_options`: K / DEF ranked and cut by projected points.**
+  The list was sorted by `stream_score` (matchup softness) before `top_n`,
+  so the best-projected free defense could fall outside it (MIN, week 12
+  2026). Other positions keep the matchup score.
+- **`get_bye_week_plan`: a player whose game is over holds his slot.** A
+  Thursday defense (ROS 0.0, "already played") was read as not playing and
+  reported as a DEF hole for the week; he now fills it (`already_played` on
+  the lineup row) and the week's total counts what is left to play.
 - **Inactives: carried-over roster flags are not listed as inactives.**
   ESPN game-roster flags the previous game also carried, with nothing
   backing them, moved from `inactives` (as `official: false`) to a new

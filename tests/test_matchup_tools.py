@@ -388,3 +388,11 @@ class TestDefenseFallback:
             res = await matchup_tools.get_defense_rankings(positions=["QB"], season=2025)
         assert res["is_fallback"] is False
         assert "Defense rankings fetched" in res["message"]
+
+
+def test_tier_label_reads_elite_as_tough():
+    """"elite" names the defense; as text it must not read as a good matchup."""
+    from nfl_mcp.matchup_tools import tier_label
+    assert tier_label("elite") == "very tough matchup"
+    assert tier_label("smash") == "smash matchup"
+    assert tier_label("unknown") == "unknown matchup"
