@@ -224,9 +224,39 @@ def reserve_lifted(sleeper_status: str | None, report: dict | None,
             or news_signals.reserve_lifted(news_flags))
 
 
+def sleeper_updated_at(row: dict | None):
+    """When Sleeper last updated the athlete's news / status (``news_updated``,
+    ms since the epoch) as an aware datetime, or None."""
+    from datetime import UTC, datetime
+    if not row:
+        return None
+    raw = row.get("raw")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (ValueError, TypeError):
+            return None
+    ms = (raw or {}).get("news_updated") if isinstance(raw, dict) else None
+    try:
+        return datetime.fromtimestamp(int(ms) / 1000, tz=UTC) if ms else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def _after_final_report(final_report: dict | None, updated_at) -> bool:
+    """Whether Sleeper's update falls on a later US Eastern day than the final
+    report: a designation added after it (Saturday)."""
+    day = (final_report or {}).get("date")
+    if updated_at is None or not day:
+        return False
+    from .practice_reports import to_eastern
+    return to_eastern(updated_at).date().isoformat() > str(day)[:10]
+
+
 def designation_cleared_by(sleeper_status: str | None, report_status: str | None,
                            final_report: dict | None = None,
-                           news_flags: list[dict] | None = None) -> str | None:
+                           news_flags: list[dict] | None = None,
+                           sleeper_updated=None) -> str | None:
     """Why a Sleeper game designation (Questionable / Doubtful) is stale, or
     None: ``"final_report"`` when the team's final practice report is out and
     gives him none (`practice_reports.final_designation`; every designation
@@ -239,7 +269,12 @@ def designation_cleared_by(sleeper_status: str | None, report_status: str | None
     from .projections import availability
     if report_status or availability(sleeper_status) not in ("questionable", "doubtful"):
         return None
-    if final_report and final_report.get("date") and not final_report.get("game_status"):
+    if final_report and final_report.get("date") and not final_report.get("game_status") \
+            and not _after_final_report(final_report, sleeper_updated):
+        # A designation Sleeper set after the final report is a later
+        # addition, not a leftover: Pat Freiermuth, week 10 2026, added
+        # Saturday (illness, Q) for the Sunday-night game, was "cleared" by
+        # Friday's report and dropped from the late-game risk.
         return "final_report"
     if news_signals.designation_cleared(news_flags):
         return "news"
@@ -290,7 +325,8 @@ def resolve_injury(
     if lifted:
         status = None if is_reserve(report_status) else report_status
         report_status = status
-    elif designation_cleared_by(sleeper_status, report_status, final_report, news_flags):
+    elif designation_cleared_by(sleeper_status, report_status, final_report, news_flags,
+                                sleeper_updated_at(athlete_row)):
         status = None
     else:
         status = worst_status(sleeper_status, report_status)

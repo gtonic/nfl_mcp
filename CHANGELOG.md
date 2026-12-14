@@ -188,6 +188,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A designation added after the final report is not cleared by it.** A
+  Sleeper Questionable / Doubtful whose `news_updated` falls on a later US
+  Eastern day than the team's final practice report (a Saturday addition)
+  is kept instead of being read as a leftover (`designation_cleared_by`,
+  `resolve_injury`, the briefing's `designations_cleared`): Pat Freiermuth,
+  week 10 2026, added Saturday (illness, Q) for the Sunday-night game, was
+  priced healthy and missing from the late-game risk. Errs toward keeping a
+  designation when Sleeper updated the player for another reason.
+
 - **Matchup tiers as text.** "elite" names the defense (top 5 against the
   position); a ROS reason "elite matchup" read as a good thing for the player
   (Mike Evans vs KC). Text now uses `matchup_tools.tier_label` ("very tough

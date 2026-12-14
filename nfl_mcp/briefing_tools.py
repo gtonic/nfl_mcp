@@ -29,6 +29,7 @@ from .injury_match import (
     report_ids_for,
     resolve_injury,
     sleeper_injury_status,
+    sleeper_updated_at,
     status_news,
 )
 from .ir_audit import audit_roster
@@ -175,7 +176,8 @@ def _build_player(
     injury = resolve_injury(row, injury_index or {}, team, news, final)
     report_status = (find_report(row, injury_index or {}, team) or {}).get("injury_status")
     stale = designation_cleared_by(sleeper_injury_status(row),
-                                   None if report_status == "Active" else report_status, final, news)
+                                   None if report_status == "Active" else report_status, final, news,
+                                   sleeper_updated_at(row))
     if stale:
         player["designation_cleared"] = {"sleeper_status": sleeper_injury_status(row), "basis": stale}
     if injury:
