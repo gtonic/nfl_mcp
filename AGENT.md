@@ -87,7 +87,7 @@ All 80 tools, grouped by the `nfl_mcp/tools/` module that defines them (season: 
 | `get_league_users` | season, offseason, full | `league` | Get league users with input validation. |
 | `get_matchups` | season, full | `league` | Get league matchups with input validation. |
 | `get_nfl_state` | season, offseason, full | `league` | Get NFL state - no validation needed as it has no parameters. |
-| `get_playoff_bracket` | season, full | `league` | Get playoff bracket (winners or losers) with validation. |
+| `get_playoff_bracket` | season, full | `league` | Get the playoff bracket (winners or losers). |
 | `get_playoff_odds` | season, full | `league` | Compute playoff probabilities via Monte-Carlo of the rest of the season. |
 | `get_rosters` | season, offseason, full | `league` | Get league rosters with input validation. |
 | `get_traded_picks` | offseason, full | `league` | Get traded picks with input validation. |
