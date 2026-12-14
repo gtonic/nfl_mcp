@@ -172,6 +172,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`analyze_lineup`: a swap is measured against keeping the late-swap
+  option.** Benching an at-risk starter (questionable, news) for a player
+  whose game locks before the starter's inactives used to count only the
+  projections. Kept, the starter is worth `P(plays) x if-active points +
+  (1 - P(plays)) x` the best bench player still unlocked after his inactives
+  (`late_risk`); the swap's `gain` is now taken against that, so a hedge-
+  destroying swap inside the noise lands in `marginal_changes`. The change
+  carries `late_swap_hedge {keep, play_probability, if_active_points,
+  fallback, fallback_points, decided_at, kept_value, projection_gain}`. Week
+  14 2026, Sunday 18:00: "Vaki (13:00 ET) for Evans (Q, 16:25 ET), +3.0"
+  ignored Warren (Monday) as the replacement for an inactive Evans.
+
 - **`get_streaming_options` listed a rostered Washington defense as a free
   agent**: availability tested the row's canonical team code (`WSH`) against
   the league's rostered Sleeper ids, and Sleeper keys that one defense `WAS`.
