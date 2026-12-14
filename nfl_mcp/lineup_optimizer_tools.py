@@ -41,6 +41,11 @@ from .week_context import BYE, bye_check, resolve_season_week, week_schedule
 
 logger = logging.getLogger(__name__)
 
+
+def _tier_label(tier: str | None) -> str:
+    from .matchup_tools import tier_label
+    return tier_label(tier)
+
 # Full-PPR points that mark a merely-adequate and a genuinely good week, per
 # position. Rebased to the league's scoring by `_good_game_thresholds`.
 _GOOD_GAME_PPR = {
@@ -221,6 +226,7 @@ class PlayerAnalysis:
             "opponent": self.opponent,
             "matchup_rank": self.matchup_rank,
             "matchup_tier": self.matchup_tier,
+            "matchup_label": _tier_label(self.matchup_tier),
             "target_share": self.target_share,
             "snap_percentage": self.snap_percentage,
             "red_zone_opportunities": self.red_zone_opportunities,

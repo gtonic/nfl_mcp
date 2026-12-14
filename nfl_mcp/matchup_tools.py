@@ -75,6 +75,25 @@ MATCHUP_PRIOR_GAMES = 8.0
 PRIOR_SEASON_WEIGHT = 0.5
 
 
+# How a tier reads in text. "elite" names the *defense* (top 5 against the
+# position), which in a reason like "elite matchup" read as a good thing for
+# the player (Mike Evans vs KC, week 16 2026). The tier values stay as they
+# are; text uses these.
+TIER_LABELS = {
+    "elite": "very tough matchup",
+    "tough": "tough matchup",
+    "neutral": "neutral matchup",
+    "favorable": "favorable matchup",
+    "smash": "smash matchup",
+    "bye": "bye",
+}
+
+
+def tier_label(tier: str | None) -> str:
+    """The tier as text that cannot be misread (`TIER_LABELS`)."""
+    return TIER_LABELS.get(tier or "", f"{tier} matchup")
+
+
 def _get_matchup_tier(rank: int) -> str:
     """Convert numeric rank to tier label."""
     for (low, high), tier in MATCHUP_TIERS.items():
@@ -921,7 +940,7 @@ async def get_matchup_difficulty(
 
     result = {
         "matchup": matchup,
-        "message": f"{position} vs {opponent_team}: {matchup['matchup_tier'].upper()} matchup (#{matchup['rank']})"
+        "message": f"{position} vs {opponent_team}: {tier_label(matchup['matchup_tier'])} (#{matchup['rank']})"
     }
 
     if include_rankings:

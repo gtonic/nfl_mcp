@@ -83,3 +83,21 @@ async def test_unknown_roster_is_an_error():
          patch("nfl_mcp.sleeper_tools.get_rosters", AsyncMock(return_value={"rosters": ROSTERS})):
         res = await bye_week_tools.get_bye_week_plan("L", roster_id=99, week=5, season=2026, db=object())
     assert res["success"] is False
+
+
+def test_a_player_whose_game_is_over_holds_his_slot():
+    """Week 12 2026: the defense played Thursday (ROS 0.0, "already played");
+    the plan reported a DEF hole for the week."""
+    players = [dict(ENTRIES[k]) for k in ("q", "r1", "r2", "w1", "w2")]
+    q = dict(players[0])
+    q["weekly_points"] = {**q["weekly_points"], 5: 0.0}
+    q["weekly"] = [{"week": 5, "reason": "already played", "points": 0.0}]
+    players[0] = q
+    slots = ["QB", "RB", "RB", "WR", "FLEX"]
+    row = bye_week_tools._week_row(players, slots, 5, set())
+    assert row["holes"] == []
+    qb = next(x for x in row["lineup"] if x["slot"] == "QB")
+    assert qb["player"] == "Q" and qb.get("already_played") is True
+    # Without the marker a 0.0 still reads as not playing.
+    q.pop("weekly")
+    assert bye_week_tools._week_row(players, slots, 5, set())["holes"]

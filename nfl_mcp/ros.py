@@ -240,6 +240,11 @@ def trade_deadline_status(settings: dict | None, week: int | None) -> dict:
 # Injury window
 # --------------------------------------------------------------------------
 
+def tier_label(tier: str | None) -> str:
+    from .matchup_tools import tier_label as label  # deferred: matchup_tools is heavy
+    return label(tier)
+
+
 def _parse_return_date(return_date: str | None) -> date | None:
     if not return_date:
         return None
@@ -929,7 +934,7 @@ async def ros_projections(
                     points = round(float(unit["projected_points"]), 2)
                     tier = unit.get("matchup_tier") or "unknown"
                     if tier not in ("unknown", "neutral"):
-                        reason = f"{tier} matchup"
+                        reason = tier_label(tier)
                     mult_qb = 1.0
                 else:
                     mult, tier = _matchup(p["position"], opponent, rankings, analyzer,
@@ -942,7 +947,7 @@ async def ros_projections(
                     if not opponent:
                         reason = "schedule unknown — counted as playing"
                     elif tier not in ("unknown", "neutral"):
-                        reason = f"{tier} matchup"
+                        reason = tier_label(tier)
                     mult_qb = qb_sleeper if game_no - 1 < qb_games else 1.0
                 model_points = points
                 if w > week:
