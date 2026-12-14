@@ -501,6 +501,13 @@ class LineupOptimizer:
         # 3. Health score
         inj_score = injury_score(analysis.injury_status)
         practice = (analysis.practice_status or "").strip().lower()
+        # A DNP week with no injury and no designation on the final report is
+        # rest (`practice_reports.practice_note`): Stefon Diggs, every week of
+        # 2026 -- scored as a full week, not warned about.
+        rest_week = bool(analysis.practice_note and analysis.no_designation_on_final
+                         and availability(analysis.injury_status) == "healthy")
+        if rest_week:
+            practice = "fp"
         if practice:
             practice_score = PRACTICE_STATUS_SCORES.get(practice, 70)
             health_score = (inj_score * 0.6 + practice_score * 0.4)
@@ -515,7 +522,10 @@ class LineupOptimizer:
             reasoning.append(f"⚠️ Injury concern: {analysis.injury_status}")
         elif availability(analysis.injury_status) == "uncertain":
             reasoning.append(f"⚠️ Status {analysis.injury_status!r} — verify before kickoff")
-        if practice_score is not None and practice_score < 70:
+        if rest_week:
+            reasoning.append(f"ℹ️ {analysis.practice_pattern or 'DNP'}: rest, no injury listed and "
+                             "no designation on the final report — expected to play")
+        elif practice_score is not None and practice_score < 70:
             line = (f" ({analysis.practice_pattern}, {analysis.practice_trend})"
                     if analysis.practice_pattern and "-" in analysis.practice_pattern else "")
             label = ("Did not practice" if practice_score <= PRACTICE_STATUS_SCORES["dnp"]
@@ -523,7 +533,7 @@ class LineupOptimizer:
             reasoning.append(f"⚠️ {label}: {analysis.practice_status}{line}")
         elif analysis.practice_trend == "worsening":
             reasoning.append(f"⚠️ Practice trending down: {analysis.practice_pattern}")
-        if health_score >= 90:
+        if health_score >= 90 and not rest_week:
             reasoning.append("✅ Healthy, full practice" if practice_score is not None
                              else "✅ No injury designation")
 

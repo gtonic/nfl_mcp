@@ -203,6 +203,28 @@ async def test_tool_lists_unconfirmed_flags_as_not_official():
         out = await tool_registry.get_gameday_inactives(season=2026, week=6, teams=["PHI"])
     rows = {r["player_name"]: r for r in out["inactives"]}
     assert {n for n, r in rows.items() if r["official"]} == REAL
-    assert rows["DeVonta Smith"]["official"] is False
-    assert rows["DeVonta Smith"]["basis"] == "espn_game_roster_unconfirmed"
+    # A carried-over flag is listed apart, never among the inactives.
+    assert "DeVonta Smith" not in rows
+    flags = {r["player_name"]: r for r in out["unconfirmed_flags"]}
+    assert flags["DeVonta Smith"]["official"] is False
+    assert flags["DeVonta Smith"]["basis"] == "espn_game_roster_unconfirmed"
     assert "Hollywood Brown" not in rows
+
+
+def test_a_roster_of_only_carried_flags_is_a_seeded_copy():
+    """Week 11 2026: ESPN's roster for LV, copied from the previous game,
+    read as the published list -- every flag carried over, none backed."""
+    rosters = {"PHI": ([{"espn_id": "1", "name": "A. Smith", "inactive": True},
+                        {"espn_id": "2", "name": "B. Jones", "inactive": False}], "published")}
+    ids = {"PHI": {"event_id": "e", "team_id": "t"}}
+    result = {"inactives": [], "unconfirmed_inactives": [], "roster_active": {},
+              "published_by_source": {}, "sources_checked": [], "stale_sources": [],
+              "timed_out_sources": []}
+    gi._apply_rosters(result, None, rosters, {}, ids, priors={"PHI": frozenset({"1"})})
+    assert result["complete_teams"] == [] and "PHI" in result["pending_roster_teams"]
+    assert "PHI" not in result["roster_active"]
+    # One fresh flag: the real list.
+    rosters["PHI"][0].append({"espn_id": "3", "name": "C. Lee", "inactive": True})
+    result.update(inactives=[], unconfirmed_inactives=[], roster_active={})
+    gi._apply_rosters(result, None, rosters, {}, ids, priors={"PHI": frozenset({"1"})})
+    assert result["complete_teams"] == ["PHI"]
