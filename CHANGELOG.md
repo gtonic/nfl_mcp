@@ -187,6 +187,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   his game is over instead of "nobody on your bench is worth less" (`add_now`
   already skips such a move).
 
+- **`analyze_lineup`: a swap is measured against keeping the late-swap
+  option.** Benching an at-risk starter (questionable, news) for a player
+  whose game locks before the starter's inactives used to count only the
+  projections. Kept, the starter is worth `P(plays) x if-active points +
+  (1 - P(plays)) x` the best bench player still unlocked after his inactives
+  (`late_risk`); the swap's `gain` is now taken against that, so a hedge-
+  destroying swap inside the noise lands in `marginal_changes`. The change
+  carries `late_swap_hedge {keep, play_probability, if_active_points,
+  fallback, fallback_points, decided_at, kept_value, projection_gain}`. Week
+  14 2026, Sunday 18:00: "Vaki (13:00 ET) for Evans (Q, 16:25 ET), +3.0"
+  ignored Warren (Monday) as the replacement for an inactive Evans.
 - **News: practice-rep management is not a game snap count.** A
   `limited_snaps` hit that names reps or a workload (not snaps / a pitch
   count) in a sentence about practice or a practice day is dropped: "could
