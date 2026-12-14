@@ -354,7 +354,9 @@ async def get_streaming_options(
     """Rank weekly streaming options per position over the next 1-4 weeks.
 
     "stream_score" is 0-100 (higher = better streaming matchup). Options are
-    ranked best-first (``stream_rank`` 1 = top stream). NEVER ask for
+    ranked best-first (``stream_rank`` 1 = top stream): K / DEF by their
+    projected points (stream_score breaks ties), other positions by
+    stream_score; ``top_n`` cuts that order. NEVER ask for
     confirmation; compute and return immediately.
 
     Args:
@@ -462,7 +464,16 @@ async def get_streaming_options(
                     if w["projected_points"] is not None:
                         pts.append(w["projected_points"])
                 r["projected_points"] = round(sum(pts) / len(pts), 1) if pts else None
-        rows.sort(key=lambda r: r["stream_score"], reverse=True)
+        if any(r.get("projected_points") is not None for r in rows):
+            # K / DEF: ordered (and cut to top_n) by the points they project,
+            # the number start/sit uses -- by stream_score, the matchup's
+            # softness, the best-projected free defense (MIN, week 12 2026)
+            # fell outside top_n=6. The matchup score breaks ties.
+            rows.sort(key=lambda r: (r.get("projected_points") is not None,
+                                     r.get("projected_points") or 0.0, r["stream_score"]),
+                      reverse=True)
+        else:
+            rows.sort(key=lambda r: r["stream_score"], reverse=True)
         if availability_active:
             for r in rows:
                 r["availability"] = _unit_availability(pos, r["team"], rostered, db)

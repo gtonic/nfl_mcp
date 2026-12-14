@@ -207,6 +207,25 @@ class TestGetStreamingOptions:
         assert len(result["streaming_options"]["QB"]) == 1
 
     @pytest.mark.asyncio
+    async def test_dst_ranked_and_cut_by_projected_points(self):
+        """Week 12 2026: the best-projected free DEF fell outside top_n because
+        the list was sorted by matchup softness."""
+        analyzer, offense = self._setup()
+        async def fake_offense(season):
+            return offense if season == 2026 else {}
+
+        def blend(pos, team, w, sleeper_weeks, model):
+            w["projected_points"] = 12.0 if team == "BUF" else 6.0
+
+        with patch("nfl_mcp.matchup_tools.get_defense_analyzer", return_value=analyzer), \
+                patch("nfl_mcp.matchup_tools.fetch_offense_rankings", side_effect=fake_offense), \
+                patch("nfl_mcp.streaming_tools._blend_unit_week", side_effect=blend):
+            result = await get_streaming_options(
+                season=2026, start_week=10, weeks_ahead=1, positions=["DST"], top_n=1)
+        top = result["streaming_options"]["DST"]
+        assert [r["team"] for r in top] == ["BUF"] and top[0]["stream_rank"] == 1
+
+    @pytest.mark.asyncio
     async def test_invalid_params_rejected(self):
         analyzer, offense = self._setup()
         with patch("nfl_mcp.matchup_tools.get_defense_analyzer", return_value=analyzer):

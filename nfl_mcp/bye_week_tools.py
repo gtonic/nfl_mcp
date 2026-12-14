@@ -42,18 +42,32 @@ def _rate(entry: dict) -> float:
     return max(pts) if pts else 0.0
 
 
+def _already_played(p: dict, week: int) -> bool:
+    """ROS marks this week's game as played ("already played")."""
+    return any(w.get("week") == week and w.get("reason") == "already played"
+               for w in p.get("weekly") or [])
+
+
 def _eligible(slot: str) -> list[str]:
     return sorted(SLOT_ELIGIBILITY.get(normalize_slot(slot), {slot}))
 
 
 def _week_row(players: list[dict], slot_list: list[str], week: int, core_ids: set[str]) -> dict:
     """Best lineup for one week, what the byes cost, and which slots stay empty."""
-    def pts(p: dict) -> float:
+    def projected(p: dict) -> float:
         return float((p.get("weekly_points") or {}).get(week, 0.0) or 0.0)
+
+    # A player whose game this week is already over (a Thursday defense) has
+    # nothing left to project but still holds his slot: reading his 0.0 as
+    # "not playing" reported a DEF hole for the week (week 12 2026).
+    played = {id(p) for p in players if _already_played(p, week)}
+
+    def pts(p: dict) -> float:
+        return _rate(p) if id(p) in played else projected(p)
 
     playing = [p for p in players if pts(p) > 0]
     lineup = optimal_lineup(playing, slot_list, value=pts)
-    total = round(sum(pts(p) for p in lineup if p), 1)
+    total = round(sum(projected(p) for p in lineup if p), 1)
 
     # The same roster as if nobody were on bye: bye players at their usual rate.
     # A player out injured that week is out either way; counting him at his
@@ -97,7 +111,8 @@ def _week_row(players: list[dict], slot_list: list[str], week: int, core_ids: se
         "lineup": [
             {"slot": s, "player": p["player"] if p else None,
              "position": p["position"] if p else None,
-             "projected_points": round(pts(p), 1) if p else 0.0}
+             "projected_points": round(projected(p), 1) if p else 0.0,
+             **({"already_played": True} if p and id(p) in played else {})}
             for s, p in zip(slot_list, lineup, strict=True)
         ],
     }
@@ -187,7 +202,8 @@ async def get_bye_week_plan(
     taxi = {str(p) for p in (mine.get("taxi") or [])}
     reserve = {str(p) for p in (mine.get("reserve") or [])}
     ids = [str(p) for p in (mine.get("players") or []) if str(p) not in taxi]
-    by_id, meta = await ros.ros_for_ids(ids, league=league, season=season, week=week, db=db)
+    by_id, meta = await ros.ros_for_ids(ids, league=league, season=season, week=week, db=db,
+                                        include_weekly=True)
     players = list(by_id.values())
     slot_list = starting_slot_list(league.get("roster_positions"))
     last_week = meta["windows"]["last_week"]
