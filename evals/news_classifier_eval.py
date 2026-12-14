@@ -32,6 +32,14 @@ def load(path: Path | str = FIXTURE) -> list[dict]:
         return [json.loads(line) for line in fh if line.strip()]
 
 
+# Flags added after the set was labelled: the sentences carry no labels for
+# them, so their hits are left out rather than counted as false positives.
+# ``designated`` (2026-12-14): 20 hits on this set, all a reported game
+# designation ("is listed as questionable for Sunday's game") about the player it
+# is attributed to, hand-checked.
+UNSCORED_FLAGS = {"designated"}
+
+
 def predict(entry: dict, classify=None) -> set[tuple[str, str]]:
     """``{(flag, player name)}`` the classifier reads from one entry (its
     conditional hits left out), attributed as `news_signals.build_index` does."""
@@ -48,7 +56,7 @@ def predict(entry: dict, classify=None) -> set[tuple[str, str]]:
         names[" ".join(n.lower().split()[:2])] = key
     hits = classify(entry["text"], ns._norm(owner), names, ns._last_name(owner))
     return {(h["flag"], key_to_name.get(h["about"], h["about"])) for h in hits
-            if not h.get("conditional")}
+            if not h.get("conditional") and h["flag"] not in UNSCORED_FLAGS}
 
 
 def score(entries: list[dict], classify=None) -> dict[str, dict]:

@@ -95,9 +95,11 @@ def resolve_names(db, names: list[str]) -> tuple[list[dict], list[dict]]:
     return resolved, unresolved
 
 
-async def get_player_ownership(league_id: str, players: list[str]) -> dict:
+async def get_player_ownership(league_id: str, players: list[str],
+                               roster_id: int | None = None) -> dict:
     """Whether each named player is rostered in a league (and by whom), or a
-    free agent / on waivers. See the module doc."""
+    free agent / on waivers. See the module doc. With `roster_id`, also
+    whether that roster can make room right now (`your_roster`)."""
     from . import sleeper_tools
 
     names = [str(n).strip() for n in players or [] if str(n or "").strip()]
@@ -162,8 +164,23 @@ async def get_player_ownership(league_id: str, players: list[str]) -> dict:
             continue
         out.append({**p, **_unrostered_status(p, league, timing_ctx, now)})
 
+    mine_block = None
+    if roster_id is not None:
+        mine = next((r for r in freshness["rosters"] if r.get("roster_id") == roster_id), None)
+        if mine is None:
+            warnings.append(f"roster_id {roster_id} not found in this league")
+        else:
+            ctx = timing_ctx or await _timing_context(db, league_id, season, week)
+            mine_block = roster_room(league, mine, ctx.get("games") or {}, now,
+                                     athletes=db.get_athletes_by_ids(
+                                         [str(x) for x in mine.get("players") or []]) or {})
+            for p in out:
+                if p["status"] != ROSTERED and not mine_block["can_add_now"]:
+                    p["add_blocked"] = mine_block["note"]
+
     rostered = sum(1 for p in out if p["status"] == ROSTERED)
     return create_success_response({
+        **({"your_roster": mine_block} if mine_block is not None else {}),
         "league_id": league_id, "league_name": league.get("name"),
         "season": season, "week": week,
         "players": out,
@@ -255,3 +272,44 @@ def _unrostered_status(p: dict, league: dict, ctx: dict, now: datetime) -> dict:
     if dropped is not None:
         timing["dropped_at"] = dropped.isoformat()
     return {"status": status, "waiver_timing": timing, **({"note": note} if note else {})}
+
+
+def roster_room(league: dict, mine: dict, games: dict, now: datetime,
+                athletes: dict | None = None) -> dict:
+    """Whether `mine` can take an add right now: ``{open_spots, droppable_now
+    [names], locked [names], can_add_now, unlocks_at_local?, note}``.
+
+    A player whose game has kicked off cannot be dropped until the week
+    rolls over (the waiver run after its last game). With every rostered
+    player locked and no open spot, an "instant add" is not instant for this
+    roster -- which the ownership answer could not say before it knew who
+    was asking."""
+    from .waiver_rules import next_run
+    slots = [s for s in league.get("roster_positions") or [] if s not in ("IR", "TAXI")]
+    parked = {str(x) for x in (mine.get("reserve") or [])} | {str(x) for x in (mine.get("taxi") or [])}
+    active = [str(x) for x in mine.get("players") or [] if str(x) not in parked]
+    open_spots = max(0, len(slots) - len(active)) if slots else 0
+    athletes = athletes or {}
+    droppable: list[str] = []
+    locked: list[str] = []
+    for pid in active:
+        row = athletes.get(pid) or {}
+        name = row.get("full_name") or pid
+        team = normalize_team(row.get("team_id")) or (pid if not pid.isdigit() else None)
+        kick = parse_kickoff(((games or {}).get(team) or {}).get("kickoff")) if team else None
+        (locked if kick is not None and kick <= now else droppable).append(name)
+    can_add = open_spots > 0 or bool(droppable)
+    out: dict = {"open_spots": open_spots, "droppable_now": droppable, "locked": locked,
+                 "can_add_now": can_add}
+    if can_add:
+        out["note"] = ("open roster spot" if open_spots else
+                       f"{len(droppable)} player(s) can still be dropped")
+        return out
+    kicks = [k for g in (games or {}).values() if (k := parse_kickoff(g.get("kickoff")))]
+    unlocks = next_run(league, max(kicks), weekly=True) if kicks else None
+    if unlocks is not None:
+        out["unlocks_at_local"] = local_time(unlocks)
+    out["note"] = ("No open spot and every player on this roster is locked (his game has "
+                   "started): an add has to wait until the week rolls over"
+                   + (f" ({out['unlocks_at_local']})" if unlocks else "") + ".")
+    return out

@@ -188,6 +188,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`get_player_ownership(roster_id=...)`: can this roster take an add now?**
+  New `your_roster` {open_spots, droppable_now, locked, can_add_now,
+  unlocks_at_local?, note}; with no open spot and every rostered player's
+  game started, each unrostered player carries `add_blocked` -- an "instant
+  add" that has to wait for the week to roll over.
+- **Waiver drops across positions without a market value use the lineup.**
+  When the add and the drop play different positions and one has no market
+  value, the comparison is the rest-of-season points the best lineup gains
+  by the swap, week by week (ROS weekly points), not raw ROS totals.
+- **Saturday designations are read from the news, not from Sleeper's
+  `news_updated`.** A new `designated` news flag ("added to the injury
+  report", "is listed as questionable") dated on a later ET day than the
+  final report keeps the designation; any other Sleeper update no longer
+  does (#303's heuristic kept leftovers that Sleeper had touched for another
+  reason). The labelled-news eval leaves the new flag unscored
+  (`UNSCORED_FLAGS`; 20 hits on the set, all correct, hand-checked).
+
 - **A designation added after the final report is not cleared by it.** A
   Sleeper Questionable / Doubtful whose `news_updated` falls on a later US
   Eastern day than the team's final practice report (a Saturday addition)

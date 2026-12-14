@@ -1,36 +1,40 @@
-"""A Sleeper designation added after the team's final report (Saturday) is
-not cleared by it: Pat Freiermuth, week 10 2026."""
+"""A designation the news reports after the team's final report (Saturday)
+is not cleared by it: Pat Freiermuth, week 10 2026. Sleeper touching the
+player for another reason is not enough."""
 
-import json
-from datetime import UTC, datetime
-
-from nfl_mcp.injury_match import designation_cleared_by, sleeper_updated_at
+from nfl_mcp.injury_match import designation_cleared_by
+from nfl_mcp.news_signals import classify
 
 FINAL_FRI = {"date": "2026-11-13", "listed": False, "game_status": None}
 
 
-def _row(ms):
-    return {"raw": json.dumps({"injury_status": "Questionable", "news_updated": ms})}
+def _flag(when, flag="designated"):
+    return {"flag": flag, "date_reported": when, "snippet": "x"}
 
 
-def test_saturday_addition_survives_fridays_report():
-    sat = int(datetime(2026, 11, 14, 17, 0, tzinfo=UTC).timestamp() * 1000)
-    assert designation_cleared_by("Questionable", None, FINAL_FRI, None,
-                                  sleeper_updated_at(_row(sat))) is None
+def test_saturday_designation_news_keeps_it():
+    flags = [_flag("2026-11-14T18:00:00Z")]
+    assert designation_cleared_by("Questionable", None, FINAL_FRI, flags) is None
 
 
 def test_leftover_designation_still_cleared():
-    mon = int(datetime(2026, 11, 9, 17, 0, tzinfo=UTC).timestamp() * 1000)
-    assert designation_cleared_by("Questionable", None, FINAL_FRI, None,
-                                  sleeper_updated_at(_row(mon))) == "final_report"
-    # Friday evening ET (after midnight UTC) is still the final report's day.
-    fri_eve = int(datetime(2026, 11, 14, 2, 0, tzinfo=UTC).timestamp() * 1000)
-    assert designation_cleared_by("Questionable", None, FINAL_FRI, None,
-                                  sleeper_updated_at(_row(fri_eve))) == "final_report"
+    # Designation news from before / on the final report's day (Friday
+    # evening ET is still Friday) does not keep a leftover.
+    for when in ("2026-11-10T18:00:00Z", "2026-11-14T02:00:00Z"):
+        assert designation_cleared_by("Questionable", None, FINAL_FRI,
+                                      [_flag(when)]) == "final_report"
+    # Other Saturday news is not a designation.
+    assert designation_cleared_by("Questionable", None, FINAL_FRI,
+                                  [_flag("2026-11-14T18:00:00Z", "practice_progress")]) \
+        == "final_report"
     assert designation_cleared_by("Questionable", None, FINAL_FRI) == "final_report"
 
 
-def test_updated_at_parsing():
-    assert sleeper_updated_at(None) is None
-    assert sleeper_updated_at({"raw": "{}"}) is None
-    assert sleeper_updated_at({"raw": {"news_updated": 0}}) is None
+def test_designated_flag_phrases():
+    def flags(text):
+        return [f["flag"] for f in classify(text, owner="Pat Freiermuth")]
+    assert "designated" in flags("Freiermuth was added to the Steelers' injury report Saturday "
+                                 "with an illness and is listed as questionable for Sunday night.")
+    assert "designated" in flags("Freiermuth is questionable to play Sunday.")
+    assert "designated" not in flags("Freiermuth is not listed as questionable.")
+    assert "designated" not in flags("Freiermuth caught five passes for 60 yards.")
