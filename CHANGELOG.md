@@ -172,6 +172,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A designation added after the final report is not cleared by it.** A
+  Sleeper Questionable / Doubtful whose `news_updated` falls on a later US
+  Eastern day than the team's final practice report (a Saturday addition)
+  is kept instead of being read as a leftover (`designation_cleared_by`,
+  `resolve_injury`, the briefing's `designations_cleared`): Pat Freiermuth,
+  week 10 2026, added Saturday (illness, Q) for the Sunday-night game, was
+  priced healthy and missing from the late-game risk. Errs toward keeping a
+  designation when Sleeper updated the player for another reason.
+
 - **Waiver drops: the backup of an at-risk starter is kept.** A bench
   player with the same team and position as a starter who is questionable /
   doubtful / out or did not practise last is not offered as the drop
