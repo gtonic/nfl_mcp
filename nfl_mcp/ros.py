@@ -95,7 +95,7 @@ import asyncio
 import logging
 import math
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from .errors import create_success_response
 from .teams import normalize_team
@@ -240,14 +240,73 @@ def trade_deadline_status(settings: dict | None, week: int | None) -> dict:
 # Injury window
 # --------------------------------------------------------------------------
 
-def _weeks_from_return_date(return_date: str | None, today: date) -> int | None:
+def tier_label(tier: str | None) -> str:
+    from .matchup_tools import tier_label as label  # deferred: matchup_tools is heavy
+    return label(tier)
+
+
+def _parse_return_date(return_date: str | None) -> date | None:
     if not return_date:
         return None
     try:
-        when = datetime.fromisoformat(str(return_date).replace("Z", "+00:00")).date()
+        return datetime.fromisoformat(str(return_date).replace("Z", "+00:00")).date()
     except ValueError:
         return None
-    return max(0, math.ceil((when - today).days / 7))
+
+
+def _weeks_from_return_date(return_date: str | None, today: date) -> int | None:
+    """Games missed before a stated return date, counted from this week's game.
+
+    ESPN's return date is the day of the first game he is expected back for,
+    so a game on that date is played, not missed. Without the team's kickoffs
+    every game is taken to fall on the weekend's Sunday: the first is the
+    Sunday on or after `today`. (Counted from `today`, a Monday report with a
+    return date on Sunday read as one game missed -- Jahmyr Gibbs and D'Andre
+    Swift, week 15 2026, both priced at 0.0 for the game they were due back
+    for.) `_missed_by_kickoff` refines it per week where kickoffs are known.
+    """
+    when = _parse_return_date(return_date)
+    if when is None:
+        return None
+    first = today + timedelta(days=(6 - today.weekday()) % 7)
+    if when <= first:
+        return 0
+    return math.ceil((when - first).days / 7)
+
+
+def _missed_by_kickoff(return_date: str | None, kickoff: str | None) -> bool | None:
+    """Whether a game kicking off at `kickoff` falls before the return date
+    (US Eastern game day); None when either is unknown."""
+    when = _parse_return_date(return_date)
+    if when is None or not kickoff:
+        return None
+    from .game_clock import parse_kickoff
+    from .practice_reports import to_eastern
+    moment = parse_kickoff(kickoff)
+    if moment is None:
+        return None
+    return to_eastern(moment).date() < when
+
+
+def _week_kickoffs(db, season: int, weeks: list[int]) -> dict[int, dict[str, str]]:
+    """``{week: {team: kickoff}}`` from the schedule cache; empty when unknown."""
+    if db is None or not hasattr(db, "get_week_kickoffs"):
+        return {}
+    out: dict[int, dict[str, str]] = {}
+    for w in weeks:
+        try:
+            raw = db.get_week_kickoffs(season, w) or {}
+        except Exception as e:
+            logger.debug(f"kickoffs unavailable for week {w}: {e}")
+            continue
+        out[w] = {normalize_team(t) or t: k for t, k in raw.items()}
+    return out
+
+
+def _week_to_week_news(flags: list[dict] | None) -> bool:
+    """A recent, weighty ``week_to_week`` news flag (as `qb_coupling` reads it)."""
+    from .qb_coupling import _recent
+    return bool(_recent(flags, ("week_to_week",)))
 
 
 def is_reserve(status: str | None) -> bool:
@@ -269,6 +328,7 @@ def expected_absence(
     return_date: str | None = None, today: date | None = None,
     placed_on: date | None = None, season_week: int | None = None,
     news_weeks: int | None = None, news_reason: str | None = None,
+    week_to_week: bool = False,
 ) -> tuple[int, str | None]:
     """``(weeks_missed_from_this_week, reason)`` for an injury designation.
 
@@ -280,8 +340,12 @@ def expected_absence(
     reserve minimum, two for "week-to-week"). Between the news and the report
     text the longer reading wins; neither shortens a reserve minimum.
 
-    Questionable and doubtful are priced by the weekly projection (0.9 / 0.35)
-    and cost no future weeks. A stated return date (ESPN's ``returnDate``)
+    Questionable is priced by the weekly projection and costs no future
+    weeks. Doubtful does too, unless the news or the report says the absence
+    runs longer (`news_weeks`, "week-to-week", "multiple games", or a recent
+    ``week_to_week`` news flag: `week_to_week`): then it is priced like Out.
+    (A.J. Brown, week 12 2026: Doubtful, "expected to miss multiple weeks",
+    was given full points from the next week on.) A stated return date (ESPN's ``returnDate``)
     wins, except that it never shortens a reserve list's minimum stint; then
     the report text
     ("season-ending", "2-4 weeks", "3-game suspension"); otherwise one week for
@@ -300,7 +364,15 @@ def expected_absence(
     from .news_signals import activation_in
     from .projections import availability  # deferred: projections is heavy
 
-    if availability(status) != "out":
+    kind = availability(status)
+    if kind == "doubtful":
+        if news_weeks is not None and int(news_weeks) > 0:
+            return int(news_weeks), f"{status}: {news_reason or f'{news_weeks} weeks per the news'}"
+        phrase = multi_game_phrase(description) or ("week-to-week" if week_to_week else None)
+        if phrase:
+            return WEEK_TO_WEEK_GAMES, f"{status}: {phrase} per the report"
+        return 0, None
+    if kind != "out":
         return 0, None
     s = (status or "").strip().lower()
     text = description or ""
@@ -331,8 +403,14 @@ def expected_absence(
         # list it is often just the next game: it cannot cut the minimum stint.
         if reserve and stated < base:
             return base, f"{reason}; ESPN return date {return_date} is earlier"
-        return max(1, stated), f"{status}: return date {return_date}"
+        if stated == 0:
+            # Back for his next game: an Out carried over from the game he
+            # just missed (the report's date is the game he returns for).
+            return 0, f"{status}: return date {return_date} is his next game"
+        return stated, f"{status}: return date {return_date}"
     n, why = _text_absence(status, s, text, base, reason)
+    if week_to_week and n < WEEK_TO_WEEK_GAMES:
+        n, why = WEEK_TO_WEEK_GAMES, f"{status}: week-to-week per the news"
     if news_weeks is not None and int(news_weeks) > n:
         return int(news_weeks), f"{status}: {news_reason or f'{news_weeks} weeks per the news'}"
     return n, why
@@ -706,6 +784,7 @@ async def ros_projections(
         from .matchup_tools import get_defense_analyzer
         analyzer = get_defense_analyzer()
     played = _played_this_week(db, season, week)
+    kickoffs = _week_kickoffs(db, season, weeks)
     # Sleeper's projection for each later week, fetched in parallel alongside
     # nothing else of ours (cached per week, `FUTURE_CACHE_TTL`).
     sleeper_weeks = [w for w in weeks if week < w <= week + ROS_SLEEPER_WEEKS_AHEAD]
@@ -798,17 +877,18 @@ async def ros_projections(
         injury = p.get("injury") or {}
         # The news may state a length the feed lacks ("a six-week recovery",
         # "eligible to return in Week 8"): used where there is no return date.
-        news_weeks, news_reason = news_signals.absence_weeks(
-            proj.get("news_flags") or rate_src.get("news_flags"), today, week)
+        flags = proj.get("news_flags") or rate_src.get("news_flags")
+        news_weeks, news_reason = news_signals.absence_weeks(flags, today, week)
         absent, absence_reason = expected_absence(
             injury.get("status"), injury.get("description"), injury.get("return_date"), today,
             placed_on=injury.get("placed_on"), season_week=week,
-            news_weeks=news_weeks, news_reason=news_reason)
+            news_weeks=news_weeks, news_reason=news_reason,
+            week_to_week=_week_to_week_news(flags))
         # A stated return date is a calendar date; every other window (the
         # reserve minimum, a suspension, "out 2 weeks") is games missed, so a
         # bye inside it does not use one up.
         stated = _weeks_from_return_date(injury.get("return_date"), today)
-        by_calendar = stated is not None and max(1, stated) == absent
+        by_calendar = stated is not None and stated == absent and absent > 0
         # Sleeper's number for each later week, and what its line does not
         # carry: the role change our model found (as on this week's blend)
         # and, through the starter's absence, the backup quarterback.
@@ -832,6 +912,9 @@ async def ros_projections(
             model_points = sleeper_points = None
             is_bye = opponent == "BYE" or (w == week and proj.get("on_bye"))
             missed = (w - week) if by_calendar else game_no
+            out_by_kickoff = (_missed_by_kickoff(injury.get("return_date"),
+                                                 kickoffs.get(w, {}).get(p["team"]))
+                              if by_calendar else None)
             if not is_bye:
                 game_no += 1
             if w == week and p["team"] in played:
@@ -839,7 +922,7 @@ async def ros_projections(
             elif is_bye:
                 points, reason = 0.0, "bye"
                 byes.append(w)
-            elif missed < absent:
+            elif out_by_kickoff if out_by_kickoff is not None else missed < absent:
                 points, reason = 0.0, absence_reason
                 injured.append(w)
             elif w == week and proj:
@@ -851,7 +934,7 @@ async def ros_projections(
                     points = round(float(unit["projected_points"]), 2)
                     tier = unit.get("matchup_tier") or "unknown"
                     if tier not in ("unknown", "neutral"):
-                        reason = f"{tier} matchup"
+                        reason = tier_label(tier)
                     mult_qb = 1.0
                 else:
                     mult, tier = _matchup(p["position"], opponent, rankings, analyzer,
@@ -864,7 +947,7 @@ async def ros_projections(
                     if not opponent:
                         reason = "schedule unknown — counted as playing"
                     elif tier not in ("unknown", "neutral"):
-                        reason = f"{tier} matchup"
+                        reason = tier_label(tier)
                     mult_qb = qb_sleeper if game_no - 1 < qb_games else 1.0
                 model_points = points
                 if w > week:
@@ -1056,13 +1139,13 @@ async def ros_for_ids(
     include_weekly: bool = False,
 ) -> tuple[dict[str, dict], dict]:
     """``({player_id: ros entry}, meta)`` for Sleeper ids in `league`'s scoring."""
-    from .injury_match import build_injury_index
+    from . import status_carryover
     from .scoring import league_scoring
     from .trade_analyzer_tools import league_format_from_settings
 
     rows = db.get_athletes_by_ids([str(i) for i in ids]) if db is not None else {}
     try:
-        injury_index = build_injury_index(db.get_all_current_injuries()) if db else {}
+        injury_index = status_carryover.injury_index(db) if db else {}
     except Exception:
         injury_index = {}
     inputs = [x for pid in ids

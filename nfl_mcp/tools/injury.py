@@ -351,8 +351,10 @@ async def get_gameday_inactives(
     forecast, not the inactive list. ESPN seeds a game roster from the
     previous game, so a roster flag that game also had counts only when the
     injury report has the player out this week (or a gameday note has him
-    inactive); otherwise it is listed `official: false` with
-    `basis: "espn_game_roster_unconfirmed"`.
+    inactive); otherwise it is listed under `unconfirmed_flags` with
+    `basis: "espn_game_roster_unconfirmed"`, not among the inactives. A team
+    whose game roster carries only such flags (or none) is ESPN's seeded
+    copy and stays pending.
 
     Severity scale (fallback only):
     - 1: Minor (day-to-day)
@@ -377,7 +379,9 @@ async def get_gameday_inactives(
         everyone else on the team is active), official_published_by_source
         {source: [team]}, pending_teams, games {team: {kickoff, phase}},
         confirmed_active [{player_name, team_id, note}],
-        my_starters? {inactive, at_risk, confirmed_active, not_yet_published},
+        unconfirmed_flags [{player_name, team_id, basis: "espn_game_roster_unconfirmed", note}]
+            (carried-over roster flags; not in `inactives`),
+        my_starters? {inactive, at_risk, confirmed_active, likely_active, not_yet_published},
         success, error?
     }
 
@@ -446,9 +450,12 @@ async def get_gameday_inactives(
                 **({"name_partial": True} if row.get("name_partial") else {}),
             })
         # Game-roster flags carried over from the previous game that no
-        # injury report backs: maybe last week's, so not official.
+        # injury report backs: most likely last week's (Tee Higgins, week 14
+        # 2026: flagged on a complete CIN list that did not name him, played).
+        # Listed apart, never among the inactives.
+        unconfirmed = []
         for row in official.get("unconfirmed_inactives") or []:
-            inactives.append({
+            unconfirmed.append({
                 "player_id": row.get("player_id"),
                 "player_name": row.get("player_name"),
                 "team_id": row.get("team_id"),
@@ -491,6 +498,7 @@ async def get_gameday_inactives(
         result = {
             "inactives": inactives,
             "total_inactives": len(inactives),
+            "unconfirmed_flags": unconfirmed,
             "severity_threshold_used": threshold,
             "mode": mode,
             "official_published_teams": published,
@@ -532,7 +540,7 @@ async def get_gameday_inactives(
                 result["my_starters"] = await asyncio.wait_for(_flag_my_starters(
                     str(league_id), int(roster_id), int(week), inactives,
                     (official.get("confirmed_active") or []) + roster_active, set(pending),
-                    official.get("games") or {}, norm_name,
+                    official.get("games") or {}, norm_name, unconfirmed=unconfirmed,
                 ), budget.remaining(floor=GAMEDAY_STARTERS_MIN_SECONDS))
             except TimeoutError:
                 result["my_starters"] = {"error": "timed out loading your starters"}
@@ -552,8 +560,12 @@ async def get_gameday_inactives(
 
 async def _flag_my_starters(league_id: str, roster_id: int, week: int, inactives: list[dict],
                             confirmed_active: list[dict], pending: Any, games: Any,
-                            norm_name: Callable[[str], str]) -> dict:
-    """Which of the roster's current starters are inactive / at risk."""
+                            norm_name: Callable[[str], str],
+                            unconfirmed: list[dict] | None = None) -> dict:
+    """Which of the roster's current starters are inactive / at risk.
+
+    A starter whose only inactive mark is a carried-over game-roster flag
+    (`unconfirmed`) on a team whose list is out is ``likely_active``."""
     from ..teams import normalize_team
 
     starters: list[str] = []
@@ -577,7 +589,9 @@ async def _flag_my_starters(league_id: str, roster_id: int, week: int, inactives
     official = {key(r["player_name"], r["team_id"]): r for r in inactives if r["official"]}
     at_risk = {key(r["player_name"], r["team_id"]): r for r in inactives if not r["official"]}
     active = {key(r["player_name"], r["team_id"]): r for r in confirmed_active}
-    out: dict[str, list] = {"inactive": [], "at_risk": [], "confirmed_active": [], "not_yet_published": []}
+    carried = {key(r["player_name"], r["team_id"]): r for r in unconfirmed or []}
+    out: dict[str, list] = {"inactive": [], "at_risk": [], "confirmed_active": [],
+                            "likely_active": [], "not_yet_published": []}
     for pid in starters:
         row = athletes.get(pid) or {}
         name, team = row.get("full_name"), normalize_team(row.get("team_id"))
@@ -591,9 +605,13 @@ async def _flag_my_starters(league_id: str, roster_id: int, week: int, inactives
                                     "note": official[k].get("note")})
         elif k in active:
             out["confirmed_active"].append({**entry, "note": active[k].get("note")})
+        elif k in carried and team not in pending:
+            out["likely_active"].append({**entry, "note": (
+                "flagged on ESPN's game roster only as carried over from his previous game; "
+                "the team's list is out and no report has him out")})
         elif k in at_risk:
             out["at_risk"].append({**entry, "injury_status": at_risk[k]["injury_status"],
-                                   "basis": "injury_report_severity"})
+                                   "basis": at_risk[k].get("basis") or "injury_report_severity"})
         if team in pending and k not in official and k not in active:
             out["not_yet_published"].append(entry)
     return out

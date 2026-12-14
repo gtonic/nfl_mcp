@@ -436,6 +436,15 @@ async def get_playoff_odds(
     # NFL state still reads the finished week until Sleeper rolls over; the
     # records already include it, so simulating it again double-counted a game.
     current_week = max(current_week, weeks_played + 1)
+    # Every game of this week final, Sleeper not yet booked: count it.
+    folded_week = None
+    if current_week <= regular_weeks and await fold_finished_week(
+            league_id, current_week, teams, db, season):
+        folded_week = current_week
+        current_week += 1
+        for t in teams:
+            if t["games"]:
+                t["actual_ppg"] = t["points"] / t["games"]
 
     remaining_weeks = list(range(current_week, regular_weeks + 1))
     failed_weeks: list[int] = []
@@ -475,6 +484,41 @@ async def get_playoff_odds(
 
     # No remaining games (e.g. preseason / schedule not published) -> the sim
     # would otherwise emit a deterministic 100/0 split by roster id. Flag it.
+    if not remaining_weeks:
+        # The regular season is over: the seeds are settled, and what is left
+        # is the bracket (week 14 2026: the odds tool had nothing to say once
+        # the playoffs began).
+        seeds = standings_seeds(teams)
+        view = None
+        try:
+            from .sleeper_tools import get_playoff_bracket
+            br = await get_playoff_bracket(league_id, "winners")
+            if br.get("success") and br.get("playoff_bracket"):
+                view = bracket_view(br["playoff_bracket"], names, seeds,
+                                    playoff_week_start, my_roster_id)
+        except Exception as e:
+            logger.debug(f"bracket unavailable: {e}")
+        final = sorted(teams, key=lambda t: seeds[t["roster_id"]])
+        return create_success_response({
+            "odds": [{"roster_id": t["roster_id"], "name": names.get(t["roster_id"],
+                      f"Roster {t['roster_id']}"), "record": t["record"],
+                      "points_for": round(t["points"], 2), "seed": seeds[t["roster_id"]],
+                      "playoff_pct": 100.0 if seeds[t["roster_id"]] <= playoff_teams else 0.0,
+                      "avg_seed": float(seeds[t["roster_id"]])} for t in final],
+            "regular_season_complete": True,
+            "folded_week": folded_week,
+            "playoff_teams": playoff_teams,
+            "regular_season_weeks": regular_weeks,
+            "current_week": current_week,
+            "weeks_remaining": 0,
+            "games_remaining": 0,
+            "bracket": view,
+            "message": ("Regular season complete: final seeds (wins, then points for)"
+                        + ("; " + f"week {folded_week} counted from final scores, not yet "
+                           "booked by Sleeper" if folded_week else "")
+                        + ("; bracket attached." if view else ".")),
+        })
+
     if not schedule:
         return create_success_response({
             "odds": [],
@@ -550,7 +594,10 @@ async def get_playoff_odds(
         "playoff_teams": playoff_teams,
         "regular_season_weeks": regular_weeks,
         "current_week": current_week,
+        # Matchups left to simulate (every pairing counts once) and weeks.
         "games_remaining": len(schedule),
+        "weeks_remaining": len(remaining_weeks) - len(failed_weeks),
+        "folded_week": folded_week,
         "num_sims": max(100, min(int(num_sims), 50000)),
         "score_sd_source": sd_source,
         "league_score_sd": round(prior_sd, 1),
@@ -570,7 +617,10 @@ async def get_playoff_odds(
         # Weeks whose matchups could not be fetched: their games are missing
         # from the simulation, so the odds understate the games left.
         "failed_weeks": failed_weeks,
-        "message": (f"Playoff odds over {len(schedule)} remaining games "
+        "message": (f"Playoff odds over {len(remaining_weeks)} remaining week(s) "
+                    f"({len(schedule)} matchups"
+                    + (f"; week {folded_week} counted from final scores" if folded_week else "")
+                    + ") "
                     f"({max(100, min(int(num_sims), 50000))} sims); top {playoff_teams} make it"
                     + (f". Matchups for week(s) {', '.join(map(str, failed_weeks))} could not "
                        "be loaded and are not simulated — the odds are incomplete."
@@ -603,3 +653,163 @@ async def get_playoff_odds(
             }
 
     return create_success_response(result)
+
+
+# --------------------------------------------------------------------------
+# Bracket view and a finished last regular-season week
+# --------------------------------------------------------------------------
+
+def standings_seeds(teams: list[dict]) -> dict[int, int]:
+    """``{roster_id: seed}`` by wins, then points for (Sleeper's default
+    tiebreak)."""
+    ranked = sorted(teams, key=lambda t: (-float(t.get("wins") or 0.0),
+                                          -float(t.get("points") or 0.0)))
+    return {t["roster_id"]: i + 1 for i, t in enumerate(ranked)}
+
+
+def bracket_view(bracket: list[dict] | None, names: dict, seeds: dict[int, int],
+                 playoff_week_start: int, my_roster_id: int | None = None) -> dict:
+    """Sleeper's raw bracket (``m``, ``r``, ``t1``/``t2``, ``t1_from``/``t2_from``,
+    ``w``/``l``, ``p``) as rounds with weeks, team names and seeds, plus your
+    path: ``my_status`` (bye / alive / eliminated / champion / out) and
+    ``my_next`` {round, week, opponent | opponent_from}.
+
+    Week 14 2026 (Ropeway): the raw list gave roster ids and "winner of match
+    2"; who the semifinal opponent could be was worked out by hand."""
+    games = {g.get("m"): g for g in bracket or []}
+
+    def team(rid):
+        if rid is None:
+            return None
+        return {"roster_id": rid, "name": names.get(rid, f"Roster {rid}"), "seed": seeds.get(rid)}
+
+    def source(ref: dict | None) -> str | None:
+        if not ref:
+            return None
+        kind, m = next(iter(ref.items()))
+        g = games.get(m) or {}
+        a, b = team(g.get("t1")), team(g.get("t2"))
+        who = " vs ".join(x["name"] for x in (a, b) if x) or f"match {m}"
+        return f"{'winner' if kind == 'w' else 'loser'} of match {m} ({who})"
+
+    rounds: dict[int, list[dict]] = {}
+    for g in sorted(bracket or [], key=lambda g: (g.get("r") or 0, g.get("m") or 0)):
+        r = int(g.get("r") or 0)
+        rounds.setdefault(r, []).append({
+            "match": g.get("m"),
+            "placement": g.get("p"),
+            "team1": team(g.get("t1")) or {"from": source(g.get("t1_from"))},
+            "team2": team(g.get("t2")) or {"from": source(g.get("t2_from"))},
+            "winner": team(g.get("w")),
+            "loser": team(g.get("l")),
+        })
+    out: dict[str, Any] = {"rounds": [{"round": r, "week": playoff_week_start + r - 1,
+                                       "games": rounds[r]} for r in sorted(rounds)]}
+    if my_roster_id is None:
+        return out
+    me = my_roster_id
+    # Championship-path games only (``p`` None or 1): placement games are not
+    # "your next game" for a team still alive.
+    title = [g for g in bracket or [] if g.get("p") in (None, 1)]
+    mine = [g for g in title if me in (g.get("t1"), g.get("t2"))]
+    lost = any(g.get("l") == me for g in title)
+    status, nxt = "alive", None
+    if any(g.get("w") == me and g.get("p") == 1 for g in title):
+        status = "champion"
+    elif lost:
+        status = "eliminated"
+    elif not mine and not any(me in (g.get("t1"), g.get("t2")) for g in bracket or []):
+        status = "out"
+    else:
+        open_games = [g for g in mine if g.get("w") is None]
+        first_round = min((int(g.get("r") or 0) for g in bracket or []), default=1)
+        if open_games:
+            g = min(open_games, key=lambda g: g.get("r") or 0)
+            if int(g.get("r") or 0) > first_round and not any(
+                    int(x.get("r") or 0) < int(g.get("r") or 0) for x in mine):
+                status = "bye" if not any(x.get("w") is not None for x in bracket or []
+                                          if int(x.get("r") or 0) == first_round) else "alive"
+            opp_id = g.get("t2") if g.get("t1") == me else g.get("t1")
+            opp_from = g.get("t2_from") if g.get("t1") == me else g.get("t1_from")
+            r = int(g.get("r") or 0)
+            nxt = {"round": r, "week": playoff_week_start + r - 1,
+                   **({"opponent": team(opp_id)} if opp_id is not None
+                      else {"opponent_from": source(opp_from)})}
+    out.update(my_status=status, my_next=nxt)
+    return out
+
+
+async def fold_finished_week(league_id: str, week: int, teams: list[dict], db,
+                             season: int | None) -> bool:
+    """Count week `week`'s results into ``teams`` (wins, points, games) when
+    every NFL game of that week is final but Sleeper has not booked them yet.
+
+    The Monday after the last regular-season week (week 14 2026) the odds
+    still showed the pre-week records and simulated the finished week again.
+    False (``teams`` untouched) when a game is still to finish, the states
+    are unknown, or the matchups cannot be read.
+    """
+    if db is None or season is None or not hasattr(db, "get_week_game_states"):
+        return False
+    try:
+        states = db.get_week_game_states(season, week) or {}
+    except Exception as e:
+        logger.debug(f"game states unavailable for week {week}: {e}")
+        return False
+    if not states or not all(s.get("completed") for s in states.values()):
+        return False
+    res = await get_matchups(league_id, week)
+    if not res.get("success"):
+        return False
+    by_mid: dict[Any, list[dict]] = {}
+    for m in res.get("matchups") or []:
+        if m.get("matchup_id") is not None and m.get("roster_id") is not None:
+            by_mid.setdefault(m["matchup_id"], []).append(m)
+    by_id = {t["roster_id"]: t for t in teams}
+    pairs = [ms for ms in by_mid.values() if len(ms) == 2]
+    if not pairs or not all(m["roster_id"] in by_id for ms in pairs for m in ms):
+        return False
+    for a, b in pairs:
+        pa, pb = float(a.get("points") or 0.0), float(b.get("points") or 0.0)
+        for me, mine, theirs in ((a, pa, pb), (b, pb, pa)):
+            t = by_id[me["roster_id"]]
+            t["points"] = float(t.get("points") or 0.0) + mine
+            t["games"] = float(t.get("games") or 0.0) + 1
+            t["wins"] = float(t.get("wins") or 0.0) + (1.0 if mine > theirs else
+                                                        0.5 if mine == theirs else 0.0)
+            w, l_, ti = (int(x) for x in [*t["record"].split("-"), "0"][:3])
+            w, l_, ti = (w + (mine > theirs), l_ + (mine < theirs), ti + (mine == theirs))
+            t["record"] = f"{w}-{l_}" + (f"-{ti}" if ti else "")
+    return True
+
+
+async def describe_bracket(league_id: str, bracket_type: str = "winners",
+                           my_roster_id: int | None = None) -> dict:
+    """``get_playoff_bracket``'s raw list plus `bracket_view` (rounds with
+    weeks, names, seeds, your next game). Never raises; ``{}`` on failure."""
+    from .sleeper_tools import get_playoff_bracket
+    try:
+        br, league_res, users_res = await asyncio.gather(
+            get_playoff_bracket(league_id, bracket_type), get_league(league_id),
+            get_league_users(league_id))
+        state = await load_rosters(league_id, "lineup", fetch=get_rosters)
+    except Exception as e:
+        logger.debug(f"bracket view unavailable: {e}")
+        return {}
+    if not br.get("success") or not br.get("playoff_bracket"):
+        return {}
+    settings = ((league_res.get("league") or {}).get("settings") or {}) \
+        if league_res.get("success") else {}
+    start = int(settings.get("playoff_week_start") or DEFAULT_PLAYOFF_WEEK_START)
+    user_names = {u.get("user_id"): (u.get("display_name")
+                                     or (u.get("metadata") or {}).get("team_name"))
+                  for u in (users_res.get("users") or [] if users_res.get("success") else [])}
+    names, teams = {}, []
+    for r in state.get("rosters") or []:
+        rid = r.get("roster_id")
+        names[rid] = user_names.get(r.get("owner_id")) or f"Roster {rid}"
+        s = r.get("settings") or {}
+        teams.append({"roster_id": rid,
+                      "wins": float(s.get("wins") or 0) + 0.5 * float(s.get("ties") or 0),
+                      "points": float(s.get("fpts") or 0) + float(s.get("fpts_decimal") or 0) / 100})
+    return bracket_view(br["playoff_bracket"], names, standings_seeds(teams), start, my_roster_id)

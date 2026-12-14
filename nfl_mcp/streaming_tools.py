@@ -24,7 +24,7 @@ from . import matchup_tools
 from .errors import create_success_response, handle_http_errors, handle_validation_error
 from .player_pool import playing_options
 from .sos_tools import _ease_score, _gather_opponents, _resolve_rankings
-from .teams import normalize_team
+from .teams import normalize_team, sleeper_defense_id
 
 logger = logging.getLogger(__name__)
 
@@ -309,14 +309,18 @@ async def _rostered_ids(league_id: str) -> tuple[set, bool, str | None]:
 def _unit_availability(position: str, team: str, rostered: set, db) -> dict:
     """Availability of a team's streamable unit at ``position`` in the league.
 
-    DST maps 1:1 (Sleeper DST id = team abbreviation). K/QB/TE/RB/WR enumerate the
-    team's players at that position from the athletes cache, each flagged
-    free_agent/rostered (a specific starter isn't singled out — a design note).
+    DST maps 1:1 onto Sleeper's defense id -- the team code, except Washington,
+    which Sleeper keys ``WAS`` while every row here carries ``WSH``
+    (`teams.sleeper_defense_id`). K/QB/TE/RB/WR enumerate the team's players at
+    that position from the athletes cache, each flagged free_agent/rostered (a
+    specific starter isn't singled out — a design note).
     """
     pos, team = position.upper(), (team or "").upper()
     if pos in DEFENSE_UNIT_POSITIONS:
-        status = "rostered" if team in rostered else "free_agent"
-        return {"unit_player_id": team, "status": status, "has_free_agent": status == "free_agent"}
+        unit_id = sleeper_defense_id(team) or team
+        status = "rostered" if unit_id in rostered or team in rostered else "free_agent"
+        return {"unit_player_id": unit_id, "status": status,
+                "has_free_agent": status == "free_agent"}
     players = []
     # The team's playing options only: a free practice-squad kicker behind a
     # rostered starter is not a streamer (see player_pool).
@@ -350,7 +354,9 @@ async def get_streaming_options(
     """Rank weekly streaming options per position over the next 1-4 weeks.
 
     "stream_score" is 0-100 (higher = better streaming matchup). Options are
-    ranked best-first (``stream_rank`` 1 = top stream). NEVER ask for
+    ranked best-first (``stream_rank`` 1 = top stream): K / DEF by their
+    projected points (stream_score breaks ties), other positions by
+    stream_score; ``top_n`` cuts that order. NEVER ask for
     confirmation; compute and return immediately.
 
     Args:
@@ -458,7 +464,16 @@ async def get_streaming_options(
                     if w["projected_points"] is not None:
                         pts.append(w["projected_points"])
                 r["projected_points"] = round(sum(pts) / len(pts), 1) if pts else None
-        rows.sort(key=lambda r: r["stream_score"], reverse=True)
+        if any(r.get("projected_points") is not None for r in rows):
+            # K / DEF: ordered (and cut to top_n) by the points they project,
+            # the number start/sit uses -- by stream_score, the matchup's
+            # softness, the best-projected free defense (MIN, week 12 2026)
+            # fell outside top_n=6. The matchup score breaks ties.
+            rows.sort(key=lambda r: (r.get("projected_points") is not None,
+                                     r.get("projected_points") or 0.0, r["stream_score"]),
+                      reverse=True)
+        else:
+            rows.sort(key=lambda r: r["stream_score"], reverse=True)
         if availability_active:
             for r in rows:
                 r["availability"] = _unit_availability(pos, r["team"], rostered, db)

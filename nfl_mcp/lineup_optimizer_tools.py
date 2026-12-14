@@ -41,6 +41,11 @@ from .week_context import BYE, bye_check, resolve_season_week, week_schedule
 
 logger = logging.getLogger(__name__)
 
+
+def _tier_label(tier: str | None) -> str:
+    from .matchup_tools import tier_label
+    return tier_label(tier)
+
 # Full-PPR points that mark a merely-adequate and a genuinely good week, per
 # position. Rebased to the league's scoring by `_good_game_thresholds`.
 _GOOD_GAME_PPR = {
@@ -221,6 +226,7 @@ class PlayerAnalysis:
             "opponent": self.opponent,
             "matchup_rank": self.matchup_rank,
             "matchup_tier": self.matchup_tier,
+            "matchup_label": _tier_label(self.matchup_tier),
             "target_share": self.target_share,
             "snap_percentage": self.snap_percentage,
             "red_zone_opportunities": self.red_zone_opportunities,
@@ -501,6 +507,13 @@ class LineupOptimizer:
         # 3. Health score
         inj_score = injury_score(analysis.injury_status)
         practice = (analysis.practice_status or "").strip().lower()
+        # A DNP week with no injury and no designation on the final report is
+        # rest (`practice_reports.practice_note`): Stefon Diggs, every week of
+        # 2026 -- scored as a full week, not warned about.
+        rest_week = bool(analysis.practice_note and analysis.no_designation_on_final
+                         and availability(analysis.injury_status) == "healthy")
+        if rest_week:
+            practice = "fp"
         if practice:
             practice_score = PRACTICE_STATUS_SCORES.get(practice, 70)
             health_score = (inj_score * 0.6 + practice_score * 0.4)
@@ -515,7 +528,10 @@ class LineupOptimizer:
             reasoning.append(f"⚠️ Injury concern: {analysis.injury_status}")
         elif availability(analysis.injury_status) == "uncertain":
             reasoning.append(f"⚠️ Status {analysis.injury_status!r} — verify before kickoff")
-        if practice_score is not None and practice_score < 70:
+        if rest_week:
+            reasoning.append(f"ℹ️ {analysis.practice_pattern or 'DNP'}: rest, no injury listed and "
+                             "no designation on the final report — expected to play")
+        elif practice_score is not None and practice_score < 70:
             line = (f" ({analysis.practice_pattern}, {analysis.practice_trend})"
                     if analysis.practice_pattern and "-" in analysis.practice_pattern else "")
             label = ("Did not practice" if practice_score <= PRACTICE_STATUS_SCORES["dnp"]
@@ -523,7 +539,7 @@ class LineupOptimizer:
             reasoning.append(f"⚠️ {label}: {analysis.practice_status}{line}")
         elif analysis.practice_trend == "worsening":
             reasoning.append(f"⚠️ Practice trending down: {analysis.practice_pattern}")
-        if health_score >= 90:
+        if health_score >= 90 and not rest_week:
             reasoning.append("✅ Healthy, full practice" if practice_score is not None
                              else "✅ No injury designation")
 
@@ -1843,6 +1859,73 @@ def _lineup_changes(seats: list[tuple[str, PlayerAnalysis | None]],
     return changes
 
 
+def _price_late_hedge(change: dict, seats: list[tuple[str, PlayerAnalysis | None]],
+                      bench: list[PlayerAnalysis]) -> None:
+    """Price the late-swap option a swap gives up, in place.
+
+    A swap that benches an at-risk starter (questionable, news) for a bench
+    player whose game locks before the starter's inactives are out throws
+    away the option to wait: kept, the starter either plays, or is replaced
+    at his inactives by a bench player still unlocked then. Its value is
+    ``P(plays) x if-active points + (1 - P(plays)) x the best such fallback``
+    (`late_risk`), and the swap's ``gain`` is measured against that. Week 14
+    2026, Sunday 18:00: "Vaki (19:00) for Evans (Q, 22:25), +3.0" ignored that
+    Warren (Monday) could replace an inactive Evans at 20:55.
+    """
+    if change.get("action") != "swap":
+        return
+    from . import late_risk
+    from .game_clock import parse_kickoff
+
+    def find(name):
+        for _, a in seats:
+            if a is not None and a.player_name == name:
+                return a
+        return next((a for a in bench if a.player_name == name), None)
+
+    out_a, in_a = find(change.get("bench_out")), find(change.get("bench_in"))
+    if out_a is None or in_a is None or out_a.locked or out_a.gameday_status:
+        return
+    out_kick, in_kick = parse_kickoff(out_a.kickoff), parse_kickoff(in_a.kickoff)
+    if out_kick is None or in_kick is None:
+        return
+    decided = out_kick - late_risk.INACTIVES_LEAD
+    if in_kick > decided:
+        return  # the newcomer can still be chosen after the inactives
+    row = late_risk.from_analysis(out_a.to_dict())
+    p, _ = late_risk.play_probability(row)
+    if p >= 1.0:
+        return
+    if_active = late_risk.if_active_points(row) or out_a.projected_points
+    slot = change.get("out_slot") or change.get("slot")
+    fallbacks = [
+        b for b in bench
+        if b is not in_a and b is not out_a and not b.locked
+        and (b.gameday_status or "").lower() != "inactive"
+        and slot_accepts(slot, b.position)
+        and ((k := parse_kickoff(b.kickoff)) is None or k - late_risk.ACTION_MARGIN > decided)
+    ]
+    fallback = max(fallbacks, key=lambda b: b.projected_points, default=None)
+    kept = p * if_active + (1 - p) * (fallback.projected_points if fallback else 0.0)
+    gain = round(in_a.projected_points - kept, 1)
+    if gain >= change["gain"]:
+        return
+    change["late_swap_hedge"] = {
+        "keep": out_a.player_name, "play_probability": p, "if_active_points": if_active,
+        "fallback": fallback.player_name if fallback else None,
+        "fallback_points": fallback.projected_points if fallback else None,
+        "decided_at": decided.isoformat(), "kept_value": round(kept, 1),
+        "projection_gain": change["gain"],
+    }
+    change["gain"] = gain
+    change["reason"] += (
+        f"; kept, {out_a.player_name} is worth {round(kept, 1)} with the late-swap option "
+        f"(plays {round(p * 100)}% at {if_active}"
+        + (f", else {fallback.player_name} {fallback.projected_points} after his inactives"
+           if fallback else ", no unlocked fallback after his inactives")
+        + f"): net {gain:+.1f}")
+
+
 @handle_http_errors(
     default_data={"analysis": None},
     operation_name="analyzing lineup"
@@ -2089,6 +2172,7 @@ async def analyze_full_lineup(
     optimal_total = sum(a.projected_points for a in best if a is not None)
     marginal_changes = []
     for change in _lineup_changes(seats, best):
+        _price_late_hedge(change, seats, bench_analysis)
         # Fills cost nobody and are always made. A swap has to clear the
         # projection's noise to be *suggested*; a smaller one is still listed,
         # as marginal, so the changes always add up to `optimal_lineup` (a 9.5

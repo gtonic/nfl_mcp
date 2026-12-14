@@ -118,9 +118,43 @@ class TestExpectedAbsence:
         weeks, _ = ros.expected_absence("Out", return_date="2026-10-14",
                                         today=date(2026, 9, 23))
         assert weeks == 3
+        # Saturday 11-14: back for the 11-15 game, so the seven Sundays from
+        # 09-27 to 11-08 are missed.
         weeks, _ = ros.expected_absence("IR", return_date="2026-11-14",
                                         today=date(2026, 9, 23))
-        assert weeks == 8
+        assert weeks == 7
+
+    def test_return_date_on_the_next_game_day_misses_nothing(self):
+        """Gibbs / Swift, Monday after week 14 2026: Out carried over from
+        Sunday, ESPN return date = next week's game (Sat or Sun)."""
+        for back in ("2026-12-19", "2026-12-20"):
+            weeks, reason = ros.expected_absence("Out", return_date=back,
+                                                 today=date(2026, 12, 14))
+            assert weeks == 0 and "next game" in reason
+        weeks, _ = ros.expected_absence("Out", return_date="2026-12-27",
+                                        today=date(2026, 12, 14))
+        assert weeks == 1
+
+    def test_missed_by_kickoff_uses_the_eastern_game_day(self):
+        # Monday-night game on the return date: played.
+        assert ros._missed_by_kickoff("2026-12-21", "2026-12-22T01:15:00Z") is False
+        assert ros._missed_by_kickoff("2026-12-21", "2026-12-20T18:00:00Z") is True
+        assert ros._missed_by_kickoff(None, "2026-12-20T18:00:00Z") is None
+
+    def test_doubtful_with_a_multi_week_reading_is_priced_out(self):
+        """A.J. Brown, week 12 2026: Doubtful + "expected to miss multiple weeks"."""
+        assert ros.expected_absence("Doubtful")[0] == 0
+        weeks, reason = ros.expected_absence(
+            "Doubtful", "expected to miss multiple weeks with a hamstring strain")
+        assert weeks == ros.WEEK_TO_WEEK_GAMES and "multiple" in reason
+        assert ros.expected_absence("Doubtful", week_to_week=True)[0] == ros.WEEK_TO_WEEK_GAMES
+        assert ros.expected_absence("Doubtful", news_weeks=3, news_reason="3 weeks")[0] == 3
+        # Questionable stays a weekly matter.
+        assert ros.expected_absence("Questionable", week_to_week=True)[0] == 0
+
+    def test_out_with_week_to_week_news_is_two_games(self):
+        assert ros.expected_absence("Out")[0] == 1
+        assert ros.expected_absence("Out", week_to_week=True)[0] == ros.WEEK_TO_WEEK_GAMES
 
     def test_return_date_never_cuts_the_reserve_minimum(self):
         # ESPN puts next week's game on many IR reports.
@@ -140,6 +174,25 @@ class TestRosProjections:
         return await ros.ros_projections(
             players, season=2026, week=week, settings=SETTINGS, db=db or FakeDB(),
             include_weekly=True, **kw)
+
+    @pytest.mark.asyncio
+    async def test_monday_night_return_game_is_played(self, monkeypatch):
+        """Return date = his Monday-night game: the Sunday estimate says one
+        game missed, the team's kickoff says he plays it."""
+        class KickoffDB(FakeDB):
+            def get_week_kickoffs(self, season, week):
+                return {"BUF": "2026-12-22T01:15:00Z"} if week == 15 else {}
+
+        player = _player("Receiver", status="Out")
+        player["injury"]["return_date"] = "2026-12-21"
+        out = await self._run(monkeypatch, [player], db=KickoffDB(), week=15,
+                              points={"Receiver": 10.0}, today=date(2026, 12, 14))
+        p = out["players"][0]
+        assert p["weekly_points"][15] > 0
+        # Without the kickoff the estimate holds: week 15 missed.
+        out = await self._run(monkeypatch, [player], db=FakeDB(), week=15,
+                              points={"Receiver": 10.0}, today=date(2026, 12, 14))
+        assert out["players"][0]["weekly_points"][15] == 0.0
 
     @pytest.mark.asyncio
     async def test_bye_week_is_zero(self, monkeypatch):

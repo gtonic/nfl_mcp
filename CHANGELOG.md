@@ -9,6 +9,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Playoff bracket view.** `get_playoff_bracket` returns `view` next to
+  Sleeper's raw list: rounds with their fantasy week, each game's teams by
+  name and seed (or "winner of match 2 (LiztoWin vs HoustonRoughneck)"),
+  winners and losers once decided, and with the new `my_roster_id`
+  `my_status` (bye / alive / eliminated / champion / out) and `my_next`
+  {round, week, opponent | opponent_from}. Seeds follow wins, then points
+  for.
+- **`get_playoff_odds` after the regular season.** Once no regular-season
+  week is left it returns the final seeds (`regular_season_complete`,
+  `seed`, `points_for`) with the bracket view instead of "can't be computed
+  yet". When every NFL game of the current week is final but Sleeper has not
+  booked it, the week's scores are counted (`folded_week`): the Monday after
+  week 14 2026 showed 9-4 and simulated the finished week again. New
+  `weeks_remaining`; `games_remaining` stays the matchup count, and the
+  message says both.
+
+- **Statuses carried over from a game already played** (`status_carryover`):
+  Sleeper's `injury_status` and the ESPN report's status are set for one game
+  and are not cleared when it ends. From a team's kickoff until its next
+  practice report is stored (at the latest 72 h before the next kickoff) an
+  Out / Doubtful is now read for the NEXT game: the report's own forward read
+  (`game_status`, ESPN's `fantasyStatus`) where it is milder and the return
+  date does not rule the game out, else Questionable; Sleeper's Out / Doubtful
+  defers to the report. Reserve lists and a report that says Out on both
+  fields are untouched. Used by the briefing, waiver targets, ROS, the trade
+  finder, usage trends, late risk and the teammate-absence pricing of the
+  projections. Monday of week 10: Kenneth Walker ("expected to go next
+  Sunday") and Brock Bowers ("day-to-day") were Out and 0.0 for week 11, and
+  Emmett Johnson was priced as Walker's replacement. `resolve_injury` returns
+  `carried_over {from, last_kickoff, note}`; the briefing lists them under
+  `statuses_carried_over`.
+- **`plan_roster_moves` → `costly_drops`** and `steps[].drop_cost`: for every
+  step that drops a player, the best legal lineup from that week to the last
+  fantasy week with him, without him, and without him but with the add —
+  `{lineup_points_lost, add_gain, net, weeks, cheaper_drop}`. A net loss of
+  10 lineup points or more is a warning that names the cheapest drop instead
+  and says when the player is merely on bye. Lineup points, not raw totals: a
+  second QB's 140 "ROS points" cost one bye week. D'Andre Swift was dropped on
+  his bye for a kicker in week 10 and no check said a lead back was leaving.
+- **`get_weekly_briefing` → `week_status` / `previous_week`**: once none of
+  your players is still to kick off, the week is `decided` (`final`,
+  `points`, `opponent_points`, `outcome`). Called without `week`, the
+  briefing then answers for the NEXT week (`week_source: "rolled_over"`,
+  the finished week under `previous_week`); with `week` it shows the lineup
+  that played.
+- **Calibration refit notice**: `get_projection_accuracy` → `calibration`
+  carries `weeks_behind` and, from two completed weeks on, `refit_due` (also
+  in `interpretation`). `task calibrate` runs the fit.
+
 - **`get_weekly_briefing` → `add_now`**: free agents worth adding right now —
   `{moves: [{player, position, team, projected_points, gain, replaces, drop,
   deadline, deadline_local, deadline_reason, summary}], error?}`. Read from
@@ -139,6 +188,111 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Matchup tiers as text.** "elite" names the defense (top 5 against the
+  position); a ROS reason "elite matchup" read as a good thing for the player
+  (Mike Evans vs KC). Text now uses `matchup_tools.tier_label` ("very tough
+  matchup", "tough matchup", ..., "smash matchup"): ROS weekly reasons,
+  the matchup message, and a new `matchup_label` next to `matchup_tier` in
+  `analyze_lineup`. The tier values are unchanged.
+- **`get_streaming_options`: K / DEF ranked and cut by projected points.**
+  The list was sorted by `stream_score` (matchup softness) before `top_n`,
+  so the best-projected free defense could fall outside it (MIN, week 12
+  2026). Other positions keep the matchup score.
+- **`get_bye_week_plan`: a player whose game is over holds his slot.** A
+  Thursday defense (ROS 0.0, "already played") was read as not playing and
+  reported as a DEF hole for the week; he now fills it (`already_played` on
+  the lineup row) and the week's total counts what is left to play.
+- **Inactives: carried-over roster flags are not listed as inactives.**
+  ESPN game-roster flags the previous game also carried, with nothing
+  backing them, moved from `inactives` (as `official: false`) to a new
+  `unconfirmed_flags` list; `my_starters` has a `likely_active` bucket for a
+  starter whose only mark is such a flag on a team whose list is out (Tee
+  Higgins, week 14 2026: on the at-risk list next to a complete CIN list
+  that did not name him; he played). `at_risk` keeps the row's own `basis`.
+- **Inactives: ESPN's seeded game roster is not a published list.** A game
+  roster with no inactive at all, or whose every flag is the previous game's
+  and unbacked, stays pending: before, it made the team "complete" and
+  everyone on it "confirmed active" (Brock Bowers, week 11 2026, minutes
+  before he was ruled inactive).
+- **Lineup reasoning: a rest DNP week is not a practice warning.** With a
+  `practice_note` (no injury, no designation on the final report) the week
+  scores as a full one and reads "rest ... expected to play" instead of
+  "⚠️ Did not practice" (Stefon Diggs, weeks 11–14 2026).
+- **Waiver drops: the backup of an at-risk starter is kept.** A bench
+  player with the same team and position as a starter who is questionable /
+  doubtful / out or did not practise last is not offered as the drop
+  (`_at_risk_handcuffs`). Week 14 2026, Friday: Kyle Monangai was paired with
+  dropping Sione Vaki while Jahmyr Gibbs had two DNPs; Gibbs sat, Vaki
+  started.
+- **Waiver drops: no raw ROS comparison across positions.** When the add and
+  the drop play different positions and both have a market value, the value
+  decides (it prices the position and the league's QB format); a speculative
+  QB2 at 135 ROS no longer costs a 55-ROS RB the lineup uses.
+- **Waiver drops: a drop that is only locked is named.** When the drop
+  would be a player whose game has started, `drop_note` says to drop him once
+  his game is over instead of "nobody on your bench is worth less" (`add_now`
+  already skips such a move).
+
+- **`analyze_lineup`: a swap is measured against keeping the late-swap
+  option.** Benching an at-risk starter (questionable, news) for a player
+  whose game locks before the starter's inactives used to count only the
+  projections. Kept, the starter is worth `P(plays) x if-active points +
+  (1 - P(plays)) x` the best bench player still unlocked after his inactives
+  (`late_risk`); the swap's `gain` is now taken against that, so a hedge-
+  destroying swap inside the noise lands in `marginal_changes`. The change
+  carries `late_swap_hedge {keep, play_probability, if_active_points,
+  fallback, fallback_points, decided_at, kept_value, projection_gain}`. Week
+  14 2026, Sunday 18:00: "Vaki (13:00 ET) for Evans (Q, 16:25 ET), +3.0"
+  ignored Warren (Monday) as the replacement for an inactive Evans.
+- **News: practice-rep management is not a game snap count.** A
+  `limited_snaps` hit that names reps or a workload (not snaps / a pitch
+  count) in a sentence about practice or a practice day is dropped: "could
+  have his reps managed Thursday and/or Friday" gave Joe Burrow a 0.9
+  snap-risk flag and a 6.4 floor in week 14 2026. Snap counts on game day
+  ("Thursday night's game" included) still flag.
+- **News: a bigger share is not a committee.** A `committee` hit in a
+  sentence about more touches / carries / usage for him ("dictating the
+  rotation", "the potential usage increase") is dropped (Omarion Hampton,
+  week 10 2026).
+- **ROS: a return date on the next game day no longer costs that game.**
+  `_weeks_from_return_date` counted days from today, and `expected_absence`
+  made every Out miss at least one game, so a Monday report with ESPN's return
+  date on next Sunday priced the game he is back for at 0.0 (Jahmyr Gibbs and
+  D'Andre Swift, week 15 2026). Games are now counted from the weekend's
+  Sunday, a game on the return date is played, and where the schedule cache
+  has the team's kickoff the US Eastern game day decides per week (a
+  Monday-night return game counts as played).
+- **ROS: Doubtful with a multi-week reading is priced like Out.** A Doubtful
+  player whose news or report says "week-to-week" / "multiple weeks" (or a
+  recent `week_to_week` news flag, or a stated length) now misses those games
+  in ROS; before he had full points from next week (A.J. Brown, week 12
+  2026). An Out with a recent `week_to_week` flag counts two games.
+
+- **`get_streaming_options` listed a rostered Washington defense as a free
+  agent**: availability tested the row's canonical team code (`WSH`) against
+  the league's rostered Sleeper ids, and Sleeper keys that one defense `WAS`.
+  `only_available=True` (also used by `plan_roster_moves`' streamer
+  suggestions) therefore kept it. The unit is now looked up by
+  `teams.sleeper_defense_id`, and `availability.unit_player_id` is that id.
+  Week 11 2026: WSH was offered as the week-12 streamer in a league where
+  another team held it.
+- **Briefing of a finished week**: with every starter locked and nobody left
+  to choose from, `get_win_probability_lineup` refused the call ("your_players
+  is required") and the briefing came back with no lineup, no win probability
+  and all ten starters under `move_to_bench` (Ropeway, Monday of week 10,
+  152.06 : 99.96). A fully locked roster is now a lineup.
+- **Weekly calibration fit counted the week still being played**
+  (`evals/backtest/weekly_calibration.py`): every projected player of a team
+  yet to play was graded as a 0. Weeks count once their last kickoff is six
+  hours behind. Table refit on weeks 1-9 (was 1-7); no QB top-12 cell — the
+  under-projection on the leagues' own QB rows (−2.2, n=74) is not there on
+  the league-wide population (+2.2 on the held-out weeks).
+- **Signal review, news flags**: `current` was the mean logged news multiplier
+  of a flag's rows, i.e. the other flags they also carry, so
+  `expected_to_play` (weight 1.0) read "multiplier 0.934 looks too low". A
+  flag now reports its own `EFFECTS` weight, and none when it has no
+  multiplier (37 of its 50 rows had no designation at all; the 11
+  Questionable ones were on target, 97.6 projected vs 96.4).
 - **Briefing `add_now` timed out under load.** The waiver read ran under a
   fixed 20 s from the start of the briefing; on 2026-11-09, with two
   briefings in flight, it returned "waiver targets not read within 20s"
