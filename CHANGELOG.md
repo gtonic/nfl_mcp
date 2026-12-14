@@ -189,6 +189,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scores as a full one and reads "rest ... expected to play" instead of
   "⚠️ Did not practice" (Stefon Diggs, weeks 11–14 2026).
 
+- **`analyze_lineup`: a swap is measured against keeping the late-swap
+  option.** Benching an at-risk starter (questionable, news) for a player
+  whose game locks before the starter's inactives used to count only the
+  projections. Kept, the starter is worth `P(plays) x if-active points +
+  (1 - P(plays)) x` the best bench player still unlocked after his inactives
+  (`late_risk`); the swap's `gain` is now taken against that, so a hedge-
+  destroying swap inside the noise lands in `marginal_changes`. The change
+  carries `late_swap_hedge {keep, play_probability, if_active_points,
+  fallback, fallback_points, decided_at, kept_value, projection_gain}`. Week
+  14 2026, Sunday 18:00: "Vaki (13:00 ET) for Evans (Q, 16:25 ET), +3.0"
+  ignored Warren (Monday) as the replacement for an inactive Evans.
+- **News: practice-rep management is not a game snap count.** A
+  `limited_snaps` hit that names reps or a workload (not snaps / a pitch
+  count) in a sentence about practice or a practice day is dropped: "could
+  have his reps managed Thursday and/or Friday" gave Joe Burrow a 0.9
+  snap-risk flag and a 6.4 floor in week 14 2026. Snap counts on game day
+  ("Thursday night's game" included) still flag.
+- **News: a bigger share is not a committee.** A `committee` hit in a
+  sentence about more touches / carries / usage for him ("dictating the
+  rotation", "the potential usage increase") is dropped (Omarion Hampton,
+  week 10 2026).
 - **ROS: a return date on the next game day no longer costs that game.**
   `_weeks_from_return_date` counted days from today, and `expected_absence`
   made every Out miss at least one game, so a Monday report with ESPN's return

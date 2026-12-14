@@ -678,6 +678,19 @@ def classify(text: str | None, owner: str = "", names: dict[str, str | None] | N
                     if flag in ("ruled_out", "expected_to_play") and _BEFORE_BEING_RE.search(before):
                         taken.append((m.start(), m.end()))
                         continue
+                    if flag == "limited_snaps" and _practice_reps(m.group(0), sentence):
+                        # "could have his reps managed Thursday and/or
+                        # Friday", "his practice reps monitored": the week's
+                        # practice, not a snap count on game day (Burrow,
+                        # Evans, week 14 2026).
+                        taken.append((m.start(), m.end()))
+                        continue
+                    if flag == "committee" and _USAGE_UP_RE.search(sentence):
+                        # "excited about someone dictating the rotation",
+                        # "the potential usage increase": a bigger share, not
+                        # a split (Hampton, week 10 2026).
+                        taken.append((m.start(), m.end()))
+                        continue
                     impression = flag == "ruled_out" and bool(_IMPRESSION_RE.search(before))
                     if flag in NEGATABLE and _NEGATION_RE.search(before):
                         if flag == "expected_to_play":
@@ -730,6 +743,32 @@ def classify(text: str | None, owner: str = "", names: dict[str, str | None] | N
 
 
 _ACTIVE_OUTSNAP_RE = re.compile(r"out-?snapped$", re.I)
+# A limited_snaps hit about practice reps rather than game snaps.
+_GAME_SNAP_WORDS_RE = re.compile(r"\b(?:snaps?|snap count|pitch count)\b", re.I)
+_PRACTICE_CONTEXT_RE = re.compile(
+    r"\b(?:practices?|practic(?:ed|ing)|walk-?through|session|during the week|week of prep|prep)\b"
+    # A weekday is practice unless it names the game ("Thursday night",
+    # "Monday's game").
+    r"|\b(?:monday|tuesday|wednesday|thursday|friday)\b(?!(?:'s)? (?:night|game|contest|matchup))",
+    re.I)
+
+
+def _practice_reps(phrase: str, sentence: str) -> bool:
+    """Whether a limited_snaps phrase is about the week's practice reps: it
+    names reps / a workload (not snaps or a pitch count) and the sentence is
+    about practice or a practice day."""
+    if _GAME_SNAP_WORDS_RE.search(phrase):
+        return False
+    return bool(re.search(r"\bpractice reps\b", sentence, re.I)
+                or _PRACTICE_CONTEXT_RE.search(sentence))
+
+
+# A sentence about a bigger share for him, where "rotation" / "split" is the
+# thing he is taking over: not a committee.
+_USAGE_UP_RE = re.compile(
+    r"\b(?:more|increased?|increasing|bigger|larger|expanded|uptick|bump|boost)\b[^.;]{0,25}"
+    r"\b(?:touches|carries|work(?:load)?|snaps|usage|role|opportunities)\b"
+    r"|\busage increase\b|\bdictat\w* the rotation\b", re.I)
 # A designated_to_return hit that says the activation happened ("the
 # Patriots activated Brown (ankle) from injured reserve Saturday", "Brown was
 # activated from IR this week"): he is back on the active roster, whatever

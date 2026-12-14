@@ -534,3 +534,35 @@ class TestTrajectoryNews:
              "snippet": "The Seahawks opened his 21-day practice window."}])
         assert t["signal"] == "buy_low"
         assert any(s["kind"] == "injury_return" for s in t["signals"])
+
+
+class TestPracticeRepsAndUsageUp:
+    """Week 14 2026: practice-rep management read as a game snap count;
+    week 10: a bigger share read as a committee."""
+
+    @staticmethod
+    def _flags(owner, text):
+        from nfl_mcp.news_signals import classify
+        return [f["flag"] for f in classify(text, owner=owner)]
+
+    def test_practice_reps_are_not_a_snap_count(self):
+        assert "limited_snaps" not in self._flags(
+            "Joe Burrow", "While Burrow could have his reps managed to some degree Thursday "
+            "and/or Friday, all signs point to the quarterback directing the offense.")
+        assert "limited_snaps" not in self._flags(
+            "Mike Evans", "Evans continues to see his practice reps monitored as he manages "
+            "Achilles tendinitis.")
+
+    def test_game_snap_counts_still_flag(self):
+        assert "limited_snaps" in self._flags("Aiyuk", "Aiyuk would be on a snap count if active.")
+        assert "limited_snaps" in self._flags("X", "X will see a limited workload Sunday.")
+        assert "limited_snaps" in self._flags(
+            "X", "X could see his workload managed in Thursday night's game.")
+
+    def test_a_bigger_share_is_not_a_committee(self):
+        assert "committee" not in self._flags(
+            "Omarion Hampton", "McDaniel said he is excited about someone dictating the rotation "
+            "and added that Hampton has had a really great week of prep.")
+        assert "committee" not in self._flags(
+            "Omarion Hampton", "Hampton should see more touches as the rotation tightens.")
+        assert "committee" in self._flags("Y", "The Bears are expected to use a committee.")
