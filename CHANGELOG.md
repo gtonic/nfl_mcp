@@ -172,6 +172,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Inactives: carried-over roster flags are not listed as inactives.**
+  ESPN game-roster flags the previous game also carried, with nothing
+  backing them, moved from `inactives` (as `official: false`) to a new
+  `unconfirmed_flags` list; `my_starters` has a `likely_active` bucket for a
+  starter whose only mark is such a flag on a team whose list is out (Tee
+  Higgins, week 14 2026: on the at-risk list next to a complete CIN list
+  that did not name him; he played). `at_risk` keeps the row's own `basis`.
+- **Inactives: ESPN's seeded game roster is not a published list.** A game
+  roster with no inactive at all, or whose every flag is the previous game's
+  and unbacked, stays pending: before, it made the team "complete" and
+  everyone on it "confirmed active" (Brock Bowers, week 11 2026, minutes
+  before he was ruled inactive).
+- **Lineup reasoning: a rest DNP week is not a practice warning.** With a
+  `practice_note` (no injury, no designation on the final report) the week
+  scores as a full one and reads "rest ... expected to play" instead of
+  "⚠️ Did not practice" (Stefon Diggs, weeks 11–14 2026).
+- **Waiver drops: the backup of an at-risk starter is kept.** A bench
+  player with the same team and position as a starter who is questionable /
+  doubtful / out or did not practise last is not offered as the drop
+  (`_at_risk_handcuffs`). Week 14 2026, Friday: Kyle Monangai was paired with
+  dropping Sione Vaki while Jahmyr Gibbs had two DNPs; Gibbs sat, Vaki
+  started.
+- **Waiver drops: no raw ROS comparison across positions.** When the add and
+  the drop play different positions and both have a market value, the value
+  decides (it prices the position and the league's QB format); a speculative
+  QB2 at 135 ROS no longer costs a 55-ROS RB the lineup uses.
+- **Waiver drops: a drop that is only locked is named.** When the drop
+  would be a player whose game has started, `drop_note` says to drop him once
+  his game is over instead of "nobody on your bench is worth less" (`add_now`
+  already skips such a move).
+
+- **`analyze_lineup`: a swap is measured against keeping the late-swap
+  option.** Benching an at-risk starter (questionable, news) for a player
+  whose game locks before the starter's inactives used to count only the
+  projections. Kept, the starter is worth `P(plays) x if-active points +
+  (1 - P(plays)) x` the best bench player still unlocked after his inactives
+  (`late_risk`); the swap's `gain` is now taken against that, so a hedge-
+  destroying swap inside the noise lands in `marginal_changes`. The change
+  carries `late_swap_hedge {keep, play_probability, if_active_points,
+  fallback, fallback_points, decided_at, kept_value, projection_gain}`. Week
+  14 2026, Sunday 18:00: "Vaki (13:00 ET) for Evans (Q, 16:25 ET), +3.0"
+  ignored Warren (Monday) as the replacement for an inactive Evans.
+- **News: practice-rep management is not a game snap count.** A
+  `limited_snaps` hit that names reps or a workload (not snaps / a pitch
+  count) in a sentence about practice or a practice day is dropped: "could
+  have his reps managed Thursday and/or Friday" gave Joe Burrow a 0.9
+  snap-risk flag and a 6.4 floor in week 14 2026. Snap counts on game day
+  ("Thursday night's game" included) still flag.
+- **News: a bigger share is not a committee.** A `committee` hit in a
+  sentence about more touches / carries / usage for him ("dictating the
+  rotation", "the potential usage increase") is dropped (Omarion Hampton,
+  week 10 2026).
+- **ROS: a return date on the next game day no longer costs that game.**
+  `_weeks_from_return_date` counted days from today, and `expected_absence`
+  made every Out miss at least one game, so a Monday report with ESPN's return
+  date on next Sunday priced the game he is back for at 0.0 (Jahmyr Gibbs and
+  D'Andre Swift, week 15 2026). Games are now counted from the weekend's
+  Sunday, a game on the return date is played, and where the schedule cache
+  has the team's kickoff the US Eastern game day decides per week (a
+  Monday-night return game counts as played).
+- **ROS: Doubtful with a multi-week reading is priced like Out.** A Doubtful
+  player whose news or report says "week-to-week" / "multiple weeks" (or a
+  recent `week_to_week` news flag, or a stated length) now misses those games
+  in ROS; before he had full points from next week (A.J. Brown, week 12
+  2026). An Out with a recent `week_to_week` flag counts two games.
+
 - **`get_streaming_options` listed a rostered Washington defense as a free
   agent**: availability tested the row's canonical team code (`WSH`) against
   the league's rostered Sleeper ids, and Sleeper keys that one defense `WAS`.
