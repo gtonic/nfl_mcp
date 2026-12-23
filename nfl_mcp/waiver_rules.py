@@ -13,7 +13,7 @@ and was wrong both times:
    weekly waivers, where the whole free-agent pool is locked during the week.
 2. "`daily_waivers=1`, therefore instant" — also false; the league's own app
    showed the claim processing on the waiver day anyway. Which days daily
-   waivers actually run is encoded in `daily_waivers_days` as a bitmask, and
+   waivers actually run is encoded in `daily_waivers_days` (`daily_run_days`), and
    the observed processing time (~09:05 CEST) matches none of the exposed
    fields.
 
@@ -47,6 +47,24 @@ FAAB = "faab"
 PRIORITY = "priority"
 
 
+def daily_run_days(settings: dict | None) -> list[str] | None:
+    """The weekdays a daily-waivers league runs waivers on, from
+    ``daily_waivers_days``; None without daily waivers or a usable value.
+
+    Two bits per weekday, Monday lowest: 1 is a run. Read off a league's
+    season of processed claims (2026, 16 weeks): 1372 = Mon 0, Tue 3, Wed-Sat
+    1, Sun 0, and its overnight runs fell on Wednesday (16), Thursday (13),
+    Friday (12) and Saturday (6), none on Sunday, Monday or Tuesday. What sets
+    3 apart from 0 is not known; no run was seen on such a day.
+    """
+    settings = settings or {}
+    mask = settings.get("daily_waivers_days")
+    if not settings.get("daily_waivers") or isinstance(mask, bool) or not isinstance(mask, int) \
+            or not 0 < mask < 4 ** 7:
+        return None
+    return [day for i, day in enumerate(_WEEKDAYS) if mask >> (2 * i) & 3 == 1]
+
+
 def waiver_rules(league: dict | None) -> dict:
     """Interpret a league's waiver configuration.
 
@@ -55,6 +73,7 @@ def waiver_rules(league: dict | None) -> dict:
         processing: "daily" or "weekly"
         waiver_day: weekday name for weekly processing, else None
         clear_days: days a dropped player stays on waivers
+        daily_run_days: weekday names daily waivers run on, else None
         note: what the configuration implies, and what it does not settle
         how_to_confirm: where the authoritative answer lives
 
@@ -68,12 +87,14 @@ def waiver_rules(league: dict | None) -> dict:
     day_index = settings.get("waiver_day_of_week")
     day = _WEEKDAYS[day_index] if isinstance(day_index, int) and 0 <= day_index < 7 else None
 
+    run_days = daily_run_days(settings)
     if daily:
         note = (
-            "Daily waivers are enabled, but which days they run is encoded in "
-            f"`daily_waivers_days` ({settings.get('daily_waivers_days')}) as a "
-            "bitmask this module does not decode. An add may still be a claim "
-            f"processed on {day or 'the waiver day'}."
+            "Daily waivers are enabled"
+            + (f" and run on {', '.join(run_days)}" if run_days else
+               "; the days they run could not be read")
+            + f" (`daily_waivers_days` {settings.get('daily_waivers_days')}). An add may "
+            f"still be a claim processed on {day or 'the waiver day'}."
         )
     else:
         note = (
@@ -90,6 +111,7 @@ def waiver_rules(league: dict | None) -> dict:
         "clear_days": settings.get("waiver_clear_days"),
         "budget": budget if is_faab else None,
         "daily_waivers_days": settings.get("daily_waivers_days") if daily else None,
+        "daily_run_days": run_days,
         "note": note,
         # Deliberately no `add_mode` field. Deriving "instant vs claim" from
         # these settings was tried twice in live use and was wrong both times —
@@ -126,8 +148,8 @@ def waiver_rules(league: dict | None) -> dict:
 #   appear in both leagues between runs, daily waivers or not).
 #
 # Every time here is an estimate to within the run's own spread, which never
-# matters against a kickoff. `daily_waivers_days` is still not decoded; if it
-# adds earlier runs for game-locked players, a claim lands sooner than stated.
+# matters against a kickoff. `daily_run_days` is reported, not used here: if a
+# daily league skips a day's run, a claim lands later than stated.
 SLEEPER_TZ = ZoneInfo("America/Los_Angeles")
 
 # Trending-add rank (Sleeper's league-agnostic list, most added first) that

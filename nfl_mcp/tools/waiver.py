@@ -202,16 +202,19 @@ async def get_handcuff_map(league_id: str, roster_id: int) -> dict:
 
     A handcuff is the backup who inherits a starter's workload on injury. For each
     RB on your roster this reads the team depth chart, finds the contingent-value
-    back, and flags whether it's a free agent (grab it), yours (secured), or an
-    opponent's — turning "secure your handcuffs" into an actionable list.
+    back (a backup who is Out / on IR himself is skipped for the next man), and
+    flags whether it's a free agent (grab it), on waivers (claim, with when he
+    clears), yours (secured), or an opponent's — turning "secure your handcuffs" into an actionable list.
 
     Parameters:
         league_id (str, required): Sleeper league id.
         roster_id (int, required): your roster id in that league.
 
     Returns: {
-        handcuffs: [{starter, team, handcuff, handcuff_status, handcuff_player_id, match}],
-        priority_free_agents: [{handcuff, for_starter, team}],
+        handcuffs: [{starter, team, handcuff, handcuff_status, handcuff_player_id, match,
+                     waiver_timing?, skipped_injured? [{player, injury_status}]}],
+        priority_free_agents: [{handcuff, for_starter, team}],   # addable now
+        on_waivers: [{handcuff, for_starter, team, clears_at_local}],
         count, success, error?
     }
 

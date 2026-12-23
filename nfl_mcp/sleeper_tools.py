@@ -1080,7 +1080,9 @@ async def get_trending_players(nfl_db=None, trend_type: str = "add", lookback_ho
 
     Returns:
         A dictionary containing:
-        - trending_players: List of trending players with enriched data
+        - trending_players: [{player_id, count, full_name, position, team,
+          enriched}] -- `enriched` is the cached athlete row plus injury,
+          practice, usage and opponent fields (no raw Sleeper record)
         - trend_type: The trend type requested
         - lookback_hours: Hours looked back
         - count: Number of players returned
@@ -1222,9 +1224,11 @@ async def get_trending_players(nfl_db=None, trend_type: str = "add", lookback_ho
 
             # Surface the key identity fields at the top level so consumers don't
             # have to reach into `enriched`; normalize team (the column can be
-            # blank even when the raw record carries it). `enriched` is kept
-            # intact for the full record (injury, usage, opponent, raw, ...).
+            # blank even when the raw record carries it). `enriched` holds the
+            # cached row plus injury, practice, usage and opponent, without
+            # Sleeper's raw JSON: a string of 2 KB per player nobody reads.
             team = _resolve_team(base_info)
+            base_info = {k: v for k, v in base_info.items() if k != "raw"}
             base_info["team"] = team
 
             enriched_players.append({

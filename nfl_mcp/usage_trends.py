@@ -108,6 +108,25 @@ def teams_with_games(logs: dict[str, dict]) -> dict[int, set[str]]:
     return out
 
 
+# This many teams in the file and the current week's Sunday games are in it, not
+# just the ones before (even with byes, more than 20 teams have played by then).
+_WEEK_PLAYED_TEAMS = 20
+
+
+def _last_logged_week(logs: dict[str, dict], current_week: int | None) -> int:
+    """The last week of the default window.
+
+    The week before the current one, or the current one once the weekly file
+    holds its Sunday games: Sleeper's week only rolls over on Tuesday /
+    Wednesday, so on Monday the newest games were left out of every trend.
+    """
+    if not current_week:
+        return 1
+    if len(teams_with_games(logs).get(current_week) or ()) >= _WEEK_PLAYED_TEAMS:
+        return current_week
+    return max(1, current_week - 1)
+
+
 # Report statuses that mean "held out for a non-injury reason".
 _INACTIVE_STATUSES = frozenset({"suspended", "sus", "suspension", "inactive", "exempt",
                                 "commissioner exempt", "personal"})
@@ -167,6 +186,7 @@ def week_row(
     played_teams: set[str] | None,
     schedule: dict[str, str] | None = None,
     injury_status: str | None = None,
+    in_progress: bool = False,
 ) -> dict:
     """One player-week of usage. Pure.
 
@@ -174,7 +194,8 @@ def week_row(
     Sleeper stat line. A week his team did not play is a bye — decided by the
     week's `schedule` (``{team: opponent}``) when known, by who appears in the
     weekly file otherwise. A week it did play without him is `injured`,
-    `inactive` or `did_not_play`, from his report status at kickoff.
+    `inactive` or `did_not_play`, from his report status at kickoff -- except in
+    the week `in_progress`, when a team missing from the file is `not_played_yet`.
     """
     sleeper = sleeper or {}
     team_snaps = float(sleeper.get("tm_off_snp") or 0.0)
@@ -187,6 +208,10 @@ def week_row(
             on_bye = played_teams is not None and team not in played_teams
         if on_bye:
             return {"week": week, "status": "bye"}
+        if in_progress and team and team not in (played_teams or ()):
+            # Nobody of his team is in the file yet (Monday night): not a game
+            # he missed.
+            return {"week": week, "status": "not_played_yet"}
         row = {"week": week, "status": missed_week_status(injury_status)}
         if injury_status:
             row["injury_status"] = injury_status
@@ -390,7 +415,8 @@ async def get_usage_trends(
 
     Either `league_id` + `roster_id` (every QB/RB/WR/TE on that roster) or
     `player_names`. The window is the `weeks` completed weeks ending at
-    `through_week` (default: the week before the current one).
+    `through_week` (default: the week before the current one, or the current
+    one once its Sunday games are in the weekly file).
     """
     default_data: dict[str, Any] = {"players": []}
     if not isinstance(weeks, int) or not (2 <= weeks <= MAX_WEEKS):
@@ -417,7 +443,7 @@ async def get_usage_trends(
         last = max((g["week"] for e in logs.values() for g in e.get("games") or []),
                    default=18)
     else:
-        last = max(1, (current_week or 2) - 1)
+        last = _last_logged_week(logs, current_week)
     window = list(range(max(1, last - weeks + 1), last + 1))
     name_index = opportunity_tools.build_name_index(logs)
 
@@ -426,7 +452,7 @@ async def get_usage_trends(
         wanted = []
         for q in player_names[:MAX_PLAYERS]:
             entry = name_index.get(opportunity_tools.norm_name(q)) or next(
-                (e for e in logs.values() if opportunity_tools._match(e, q)), None)
+                iter(opportunity_tools.match_entries(logs, q)), None)
             wanted.append({
                 "query": q, "entry": entry,
                 "name": (entry or {}).get("name") or q,
@@ -464,7 +490,8 @@ async def get_usage_trends(
         rows = [
             week_row(wk, games.get(wk), (week_stats.get(wk) or {}).get(w.get("sleeper_id") or ""),
                      team, carries, played_teams.get(wk), schedule=schedules.get(wk),
-                     injury_status=status_at_kickoff(history, kickoffs[wk].get(team)))
+                     injury_status=status_at_kickoff(history, kickoffs[wk].get(team)),
+                     in_progress=season == live_season and wk == current_week)
             for wk in window
         ]
         trends, flags = metric_trends(rows, w.get("position"))

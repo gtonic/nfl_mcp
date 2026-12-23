@@ -806,6 +806,10 @@ class InjuriesMixin(_DBMixinBase):
         Each row carries the preceding status (``previous_status``, NULL for a
         player's first sighting) so callers can tell a downgrade from a
         recovery, plus the player's name and position from the current report.
+        ``injury_description`` is the report text that came with the change
+        (``injury_news_history``: the newest one of that status since the
+        change before it), None when none was kept -- not today's text, which
+        described a Friday downgrade with Tuesday's practice.
 
         Every filter is applied *before* ``limit``. Filtering the returned rows
         instead silently drops matches: a single feed backfill writes thousands
@@ -873,19 +877,32 @@ class InjuriesMixin(_DBMixinBase):
                             LAG(injury_status) OVER (
                                 PARTITION BY player_id, team_id
                                 ORDER BY recorded_at, id
-                            ) AS previous_status
+                            ) AS previous_status,
+                            LAG(recorded_at) OVER (
+                                PARTITION BY player_id, team_id
+                                ORDER BY recorded_at, id
+                            ) AS previous_at
                         FROM injury_history
                     ),
                     scored AS (
                         SELECT
                             id, player_id, team_id, injury_status, injury_type,
-                            recorded_at, previous_status{severity_cols}
+                            recorded_at, previous_status, previous_at{severity_cols}
                         FROM ordered
                     )
                     SELECT
                         h.player_id, h.team_id, h.injury_status, h.injury_type,
                         h.previous_status, h.recorded_at,
-                        p.player_name, p.position, p.injury_description
+                        p.player_name, p.position,
+                        (SELECT n.text FROM injury_news_history n
+                         WHERE n.player_id = h.player_id
+                           AND n.injury_status = h.injury_status
+                           AND n.recorded_at <= h.recorded_at
+                           AND (h.previous_at IS NULL OR n.recorded_at > h.previous_at)
+                           -- a bare "questionable" says nothing the status does not
+                           AND LOWER(TRIM(n.text)) <> LOWER(h.injury_status)
+                         ORDER BY n.recorded_at DESC, n.id DESC LIMIT 1
+                        ) AS injury_description
                     FROM scored h
                     LEFT JOIN player_injuries p
                         ON p.player_id = h.player_id AND p.team_id = h.team_id

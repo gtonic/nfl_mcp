@@ -119,11 +119,6 @@ async def _fetch_game_logs(season: int) -> dict[str, dict]:
     return logs
 
 
-def _match(entry: dict, query: str) -> bool:
-    q = query.strip().lower()
-    return q == entry["player_id"].lower() or q in (entry["name"] or "").lower()
-
-
 _SUFFIX_RE = re.compile(r"\b(jr|sr|ii|iii|iv|v)\b")
 
 
@@ -133,6 +128,29 @@ def norm_name(s: str | None) -> str:
     s = re.sub(r"[.',]", "", s)
     s = _SUFFIX_RE.sub("", s)
     return " ".join(s.split())
+
+
+# A shorter query is a team code ("MIN", "SF") or initials, never part of a name.
+_MIN_SUBSTRING_CHARS = 4
+
+
+def match_entries(logs: dict[str, dict], query: str) -> list[dict]:
+    """The game-log entries a name or player id means.
+
+    An exact id or (normalized) name wins; only when nobody has it does a part
+    of a name count, and never one of three characters or fewer: "MIN", the
+    Vikings defense in Sleeper's ids, matched Gardner Minshew. The logs hold
+    offensive players only, so a team code matches nobody.
+    """
+    q = (query or "").strip().lower()
+    if not q:
+        return []
+    wanted = norm_name(q)
+    exact = [e for e in logs.values()
+             if q == e["player_id"].lower() or (wanted and norm_name(e["name"]) == wanted)]
+    if exact or len(q) < _MIN_SUBSTRING_CHARS:
+        return exact
+    return [e for e in logs.values() if q in (e["name"] or "").lower()]
 
 
 def build_name_index(logs: dict[str, dict]) -> dict[str, dict]:
@@ -383,8 +401,15 @@ async def get_opportunity_projections(
             f"No nflverse game logs available for season {season}", default_data
         )
 
+    unmatched: list[str] = []
     if players:
-        entries = [e for e in logs.values() if any(_match(e, q) for q in players)]
+        found: dict[str, dict] = {}
+        for q in players:
+            hits = match_entries(logs, q)
+            if not hits:
+                unmatched.append(q)
+            found.update({e["player_id"]: e for e in hits})
+        entries = list(found.values())
     else:
         entries = list(logs.values())
 
@@ -405,6 +430,8 @@ async def get_opportunity_projections(
         "scoring_used": model.summary(),
         "count": len(projections),
         "projections": projections,
+        # Asked for and in nobody's game log (a team defense, a kicker, a typo).
+        "unmatched": unmatched,
         "method": (
             "opportunity baseline: recency-weighted trailing volume × "
             f"position-shrunk points-per-opportunity ({ppr} pts/reception, "

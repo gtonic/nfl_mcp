@@ -235,10 +235,13 @@ async def get_usage_trends(
         weeks (int, default 4): window length, 2-8.
         season (int, optional): defaults to the current season.
         through_week (int, optional): last week of the window; defaults to the
-            week before the current one (completed games only).
+            week before the current one, or the current week once its Sunday
+            games are in the weekly file (a team still to play:
+            status "not_played_yet").
 
     Returns: {season, window:[weeks], players:[{player, sleeper_id, position,
-              team, weeks:[{week, status (played/bye/did_not_play), targets,
+              team, weeks:[{week, status (played/bye/injured/
+              inactive/did_not_play/not_played_yet), targets,
               target_share, air_yards, air_yards_share, wopr, racr, carries,
               carries_share, snap_share, rz_targets, rz_carries,
               rz_opportunities}], trends:{metric:{average, latest,
