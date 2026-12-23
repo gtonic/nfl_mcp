@@ -1871,6 +1871,10 @@ def _price_late_hedge(change: dict, seats: list[tuple[str, PlayerAnalysis | None
     (`late_risk`), and the swap's ``gain`` is measured against that. Week 14
     2026, Sunday 18:00: "Vaki (19:00) for Evans (Q, 22:25), +3.0" ignored that
     Warren (Monday) could replace an inactive Evans at 20:55.
+
+    A newcomer who himself kicks off after those inactives is that fallback:
+    the swap can wait for the list, and keeping the starter until then is
+    never worth less (Burrow, Saturday, for Ward, Sunday; week 16 2026).
     """
     if change.get("action") != "swap":
         return
@@ -1890,28 +1894,27 @@ def _price_late_hedge(change: dict, seats: list[tuple[str, PlayerAnalysis | None
     if out_kick is None or in_kick is None:
         return
     decided = out_kick - late_risk.INACTIVES_LEAD
-    if in_kick > decided:
-        return  # the newcomer can still be chosen after the inactives
+    newcomer_later = in_kick - late_risk.ACTION_MARGIN > decided
     row = late_risk.from_analysis(out_a.to_dict())
-    p, _ = late_risk.play_probability(row)
-    if p >= 1.0:
+    expected, if_active, p, _, _ = late_risk._valuation(row)
+    if p >= 1.0 or p <= 0.0:
         return
-    if_active = late_risk.if_active_points(row) or out_a.projected_points
     slot = change.get("out_slot") or change.get("slot")
     fallbacks = [
         b for b in bench
-        if b is not in_a and b is not out_a and not b.locked
+        if (b is not in_a or newcomer_later) and b is not out_a and not b.locked
         and (b.gameday_status or "").lower() != "inactive"
         and slot_accepts(slot, b.position)
         and ((k := parse_kickoff(b.kickoff)) is None or k - late_risk.ACTION_MARGIN > decided)
     ]
     fallback = max(fallbacks, key=lambda b: b.projected_points, default=None)
-    kept = p * if_active + (1 - p) * (fallback.projected_points if fallback else 0.0)
+    kept = late_risk.wait_points(expected, if_active, p, fallback.projected_points if fallback else 0.0)
     gain = round(in_a.projected_points - kept, 1)
     if gain >= change["gain"]:
         return
     change["late_swap_hedge"] = {
         "keep": out_a.player_name, "play_probability": p, "if_active_points": if_active,
+        "newcomer_can_wait": newcomer_later,
         "fallback": fallback.player_name if fallback else None,
         "fallback_points": fallback.projected_points if fallback else None,
         "decided_at": decided.isoformat(), "kept_value": round(kept, 1),
@@ -2179,7 +2182,10 @@ async def analyze_full_lineup(
         # bench player over an 8.7 FLEX used to vanish at 99% efficiency while
         # the optimal lineup quietly started him).
         if change["action"] == "swap" and change["gain"] < MEANINGFUL_SWAP_GAIN:
-            change["reason"] += (f" — within projection noise (< {MEANINGFUL_SWAP_GAIN} pts), "
+            change["reason"] += (" — wait for the inactives before making it"
+                                 if change["gain"] <= 0
+                                 and (change.get("late_swap_hedge") or {}).get("newcomer_can_wait")
+                                 else f" — within projection noise (< {MEANINGFUL_SWAP_GAIN} pts), "
                                  "a coin flip")
             marginal_changes.append(change)
         else:

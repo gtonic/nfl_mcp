@@ -135,8 +135,8 @@ class TestMondayNightStarter:
         assert plan["recommendation"] == "wait"
         assert plan["options"]["wait"]["fallback"] == "Same Game WR"
         assert plan["options"]["wait"]["check_at_local"].startswith("2026-10-20T00:50")
-        # 7.9 + (1 - 0.56) * 6.0
-        assert plan["options"]["wait"]["expected_points"] == pytest.approx(10.5, abs=0.1)
+        # 7.9 + (1 - 7.9 / 12.0) * 6.0
+        assert plan["options"]["wait"]["expected_points"] == pytest.approx(9.95, abs=0.1)
 
 
 class TestRearrange:
@@ -154,8 +154,8 @@ class TestRearrange:
         assert plan["recommendation"] == "wait"
         wait = plan["options"]["wait"]
         assert wait["fallback"] == "Rachaad White" and wait["requires_rearrange"] is True
-        # 7.9 + (1 - 0.56) * 6.0
-        assert wait["expected_points"] == pytest.approx(10.5, abs=0.1)
+        # 7.9 + (1 - 7.9 / 12.0) * 6.0
+        assert wait["expected_points"] == pytest.approx(9.95, abs=0.1)
         step = plan["rearrange"]
         assert step["with"] == "DeVonta Smith" and step["unlocks_fallback"] == "Rachaad White"
         assert [(m["player"], m["to_slot"]) for m in step["moves"]] == [
@@ -217,7 +217,7 @@ class TestSundayStarters:
         plan = lr.plan_contingencies([s], bench, now=NOW)["at_risk"][0]
         fallbacks = [r["player"] for r in plan["replacements"] if r["unlocked_at_his_inactives"]]
         assert fallbacks == ["Monday WR"]
-        assert plan["recommendation"] == "wait"  # 10 + 0.34 * 4 beats 8.0
+        assert plan["recommendation"] == "wait"  # 10 + 0.24 * 4 beats 8.0
 
     def test_tnf_starter_is_decided_at_his_own_inactives(self):
         now = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
