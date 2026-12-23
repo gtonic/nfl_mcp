@@ -145,7 +145,7 @@ def start(league_id: str, roster_id: int, season: int, week: int, *,
 
 async def collect(task: asyncio.Task, *, now: datetime | None = None,
                   grace: float = ADD_NOW_GRACE_SECONDS) -> dict:
-    """``{moves, free_agents_checked[, error]}`` from a `start`ed read,
+    """``{moves, free_agents_checked, next_week_stashes[, error]}`` from a `start`ed read,
     waiting at most ``grace`` seconds more for it. Never raises."""
     try:
         resp = await asyncio.wait_for(asyncio.shield(task), grace)
@@ -160,7 +160,9 @@ async def collect(task: asyncio.Task, *, now: datetime | None = None,
         resp = resp or {}
         if resp.get("success") is False:
             return {"moves": [], "error": resp.get("error") or "waiver targets unavailable"}
-        return {"moves": from_targets(resp, now), "free_agents_checked": resp.get("pool_size")}
+        return {"moves": from_targets(resp, now), "free_agents_checked": resp.get("pool_size"),
+                # For next week's lineup, addable only until this week's kickoff.
+                "next_week_stashes": resp.get("next_week_stashes") or []}
     except Exception as e:
         logger.warning(f"[add_now] could not read the waiver targets: {e}")
         return {"moves": [], "error": str(e) or type(e).__name__}

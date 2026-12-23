@@ -337,8 +337,10 @@ def resolve_injury(
         **({"carried_over": {
             "from": as_sent,
             "last_kickoff": (window or {}).get("last_kickoff"),
-            "note": "status was set for a game already played; priced as an open "
-                    "question until the next practice report",
+            "note": ("status is about an earlier game than the week asked about"
+                     if (window or {}).get("ahead") else
+                     "status was set for a game already played; priced as an open "
+                     "question until the next practice report"),
         }} if carried else {}),
     }
 
@@ -350,12 +352,15 @@ def resolve_injury(
 LOOKUP_MAX_AGE_HOURS = 72
 
 
-def lookup_injury(db, player_name: str | None, team: str | None) -> dict | None:
+def lookup_injury(db, player_name: str | None, team: str | None,
+                  windows: dict[str, dict] | None = None) -> dict | None:
     """Current injury for a player known only by name and team, or None.
 
     For tools whose callers pass players as plain dicts: without this they
     project anyone they were not explicitly told about at full health, while
-    the briefing — reading the same database — benches him.
+    the briefing — reading the same database — benches him. ``windows``:
+    `status_carryover.windows` for the week asked about, so a status set for
+    another game is read the way the briefing reads it.
     """
     team = normalize_team(team)
     if not db or not player_name or not team:
@@ -364,7 +369,11 @@ def lookup_injury(db, player_name: str | None, team: str | None) -> dict | None:
     if hasattr(db, "find_player_injury"):
         report = db.find_player_injury(player_name, team, max_age_hours=LOOKUP_MAX_AGE_HOURS)
         if isinstance(report, dict):
-            report_index = build_injury_index([report])
+            from .status_carryover import forward_reports
+            report_index = build_injury_index(forward_reports([report], windows))
+    if windows:
+        report_index = report_index or build_injury_index([])
+        report_index.carried = windows  # type: ignore[attr-defined]
     athlete = {"full_name": player_name}
     if hasattr(db, "search_athletes_by_name"):
         wanted = norm_name(player_name)

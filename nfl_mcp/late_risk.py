@@ -23,13 +23,18 @@ decision", gameday list not published yet) this works out:
 - three options and their expected points: **keep** him; **swap** before the
   replacement locks; **wait** until his inactives with a fallback that is still
   unlocked then (same-day games, a later kickoff) -- worth his expected points
-  plus the fallback's in the share of weeks he sits.
+  plus the fallback's in the share of weeks he sits (`wait_points`).
 - **rearrange**: when his slot rules the only late fallback out (he sits in
   WR, the one player unlocked at his inactives is a back), a slot swap with
   an earlier starter (him to FLEX, the FLEX receiver to WR) made before the
   earlier of the two kickoffs keeps that fallback; "wait" is priced under
   that seating and the swap becomes the first step (``rearrange``) and the
   first deadline.
+
+Two at-risk starters never count on the same replacement, nor on dropping the
+same player (`plan_contingencies`). ``start_first`` covers the opposite seat: an
+at-risk player on the bench whose inactives come before the kickoff of the
+starter preferred to him is worth starting until his list is out.
 
 The recommendation is the best of the three; ``decision_deadline`` is the
 earliest lock among the best replacements still unlocked (with "wait", the
@@ -63,6 +68,12 @@ BEST_BAND = 1.0
 MAX_REPLACEMENTS = 5
 # Points a free-agent add that costs a drop has to clear over a bench option.
 ADD_COST = 0.5
+# With this many fantasy weeks left (this one included) or fewer, a drop is
+# picked by projection, not by market value.
+SHORT_HORIZON = 2
+# Starting an at-risk bench player until his inactives means a second lineup
+# move on game day; below this many points it is not worth the errand.
+START_FIRST_MARGIN = 0.5
 
 # P(he plays) by designation and practice week, from the 2023-25 practice
 # backtest (`evals/backtest/practice_backtest.py`, see the table above
@@ -193,6 +204,33 @@ def if_active_points(player: dict) -> float | None:
     return round(max(proj, proj * post / pre), 1)
 
 
+def wait_points(expected: float, if_active: float | None, p: float, fallback: float) -> float:
+    """Expected points of starting him if he plays and ``fallback`` if not.
+
+    ``expected`` already contains the share of weeks he sits, so that share is
+    read back out of it (1 - expected / if-active) instead of taken from the
+    P(plays) proxy: mixing the two credited the fallback twice and could price
+    waiting above both outcomes (Burrow, week 16 2026: 21.1 with 20.6 if active
+    and 16.3 for the fallback).
+    """
+    sits = min(1.0, max(0.0, 1.0 - expected / if_active)) if if_active else 1.0 - p
+    return round(expected + sits * fallback, 1)
+
+
+def _valuation(player: dict) -> tuple[float, float | None, float, str, str]:
+    """``(expected, if active, P(plays), its basis, basis of expected)``."""
+    p, basis, news_moved = _play_probability(player)
+    expected = round(float(player.get("projected_points") or 0.0), 1)
+    active_pts = if_active_points(player)
+    expected_basis = "projection (designation and practice discount)"
+    if news_moved and active_pts is not None:
+        # The projection prices the designation and practice week only; when
+        # news moved P(plays), keep = P(plays) x his if-active points.
+        expected = round(p * active_pts, 1)
+        expected_basis = "P(plays) x if-active points (news moved P(plays))"
+    return expected, active_pts, p, basis, expected_basis
+
+
 def _kick(player: dict) -> datetime | None:
     return parse_kickoff(player.get("kickoff"))
 
@@ -245,17 +283,30 @@ def _candidates(starter: dict, starters: list[dict], pool: list[dict]) -> list[d
     return out
 
 
-def _pick_drop(bench: list[dict], keep_ids: set, at: datetime) -> dict | None:
-    """The bench player an add would cost on a full roster: lowest projected
-    this week, still unlocked at ``at``; Out players are a separate call."""
+def _pick_drop(bench: list[dict], keep_ids: set, at: datetime, below: float | None = None,
+               weeks_left: int | None = None) -> dict | None:
+    """The bench player an add would cost on a full roster, still unlocked at
+    ``at``; Out players are a separate call. Never one projected at least as
+    high as the add (``below``): he would be the better replacement.
+
+    Market value decides while there is a season left (a 0-point week for a
+    hurt WR1 is no reason to cut him); within `SHORT_HORIZON` weeks of the end
+    it says nothing about the games still to play, so the projection does.
+    """
     from .projections import availability
+
+    def points(b):
+        return float(b.get("projected_points") or 0.0)
+
     options = [b for b in bench if b.get("player_id") not in keep_ids and _usable(b, at)
-               and availability(b.get("injury_status")) != "out"]
-    # Market value first (a 0-point week for a hurt WR1 is no reason to cut
-    # him), this week's projection without one.
+               and availability(b.get("injury_status")) != "out"
+               and (below is None or points(b) < below)]
+    if not options:
+        return None
+    if weeks_left is not None and weeks_left <= SHORT_HORIZON:
+        return min(options, key=points)
     return min(options, key=lambda b: (
-        b["value"] if isinstance(b.get("value"), (int, float)) else float("inf"),
-        float(b.get("projected_points") or 0.0))) if options else None
+        b["value"] if isinstance(b.get("value"), (int, float)) else float("inf"), points(b)))
 
 
 def _replacement_row(c: dict, his_check: datetime | None, drop: dict | None,
@@ -281,16 +332,20 @@ def _replacement_row(c: dict, his_check: datetime | None, drop: dict | None,
         row["add"] = "instant (free agent)"
         if needs_drop:
             row["drop"] = drop["name"] if drop else None
+            row["drop_id"] = drop.get("player_id") if drop else None
     return row
 
 
 def _viable(starter: dict, starters: list[dict], pool: list[dict], bench: list[dict],
-            needs_drop: bool, check: datetime | None, now: datetime) -> list[tuple[float, dict]]:
+            needs_drop: bool, check: datetime | None, now: datetime,
+            taken: frozenset = frozenset(), weeks_left: int | None = None) -> list[tuple[float, dict]]:
     """``[(points, replacement row)]`` for his slot as the lineup is seated,
-    best first, one row per player."""
+    best first, one row per player. ``taken``: ids another plan already uses."""
     rows = []
     for c in _candidates(starter, starters, pool):
         x, via = c["in"], c["via"]
+        if x.get("player_id") in taken:
+            continue
         if not _usable(x, now) or (via is not None and not _usable(via, now)):
             continue
         drop = None
@@ -298,8 +353,10 @@ def _viable(starter: dict, starters: list[dict], pool: list[dict], bench: list[d
             # Dropped when the add is made: now for a swap; a fallback's add
             # may wait for his inactives, so prefer a drop still movable then.
             later = check if check is not None and check > now else now
-            drop = (_pick_drop(bench, {starter.get("player_id")}, later)
-                    or _pick_drop(bench, {starter.get("player_id")}, now))
+            keep_ids = {starter.get("player_id")} | taken
+            points = float(x.get("projected_points") or 0.0)
+            drop = (_pick_drop(bench, keep_ids, later, points, weeks_left)
+                    or _pick_drop(bench, keep_ids, now, points, weeks_left))
             if drop is None:
                 continue
         rows.append((float(x.get("projected_points") or 0.0), _replacement_row(c, check, drop, needs_drop)))
@@ -318,7 +375,8 @@ def _viable(starter: dict, starters: list[dict], pool: list[dict], bench: list[d
 
 def _rearrangement(starter: dict, starters: list[dict], pool: list[dict], bench: list[dict],
                    needs_drop: bool, check: datetime | None, now: datetime,
-                   current_fallback: float | None) -> dict | None:
+                   current_fallback: float | None, taken: frozenset = frozenset(),
+                   weeks_left: int | None = None) -> dict | None:
     """The best slot swap with another (unlocked, earlier-or-same kickoff)
     starter that leaves a better fallback at his inactives than the current
     seating does, or None.
@@ -342,7 +400,8 @@ def _rearrangement(starter: dict, starters: list[dict], pool: list[dict], bench:
         moved = {**starter, "slot": f.get("slot")}
         other = {**f, "slot": slot}
         seated = [moved if s is starter else other if s is f else s for s in starters]
-        fallbacks = [(v, r) for v, r in _viable(moved, seated, pool, bench, needs_drop, check, now)
+        fallbacks = [(v, r) for v, r in _viable(moved, seated, pool, bench, needs_drop, check, now,
+                                                      taken, weeks_left)
                      if r["unlocked_at_his_inactives"]]
         if not fallbacks:
             continue
@@ -362,9 +421,11 @@ def _rearrangement(starter: dict, starters: list[dict], pool: list[dict], bench:
 
 def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
                  free_agents: list[dict], open_spots: int | None,
-                 now: datetime) -> dict | None:
+                 now: datetime, *, taken: frozenset = frozenset(),
+                 weeks_left: int | None = None) -> dict | None:
     """The contingency for one starter, or None when he is not at risk (or
-    his game has started)."""
+    his game has started). ``taken``: ids of players another starter's plan
+    already starts or drops."""
     reasons = risk_reasons(starter)
     if not reasons or starter.get("locked"):
         return None
@@ -373,22 +434,13 @@ def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
     check = inactives + CHECK_AFTER if inactives else None
     if check is not None and check < now:
         check = now  # the list should be out: look now
-    p, basis, news_moved = _play_probability(starter)
-    expected = round(float(starter.get("projected_points") or 0.0), 1)
-    active_pts = if_active_points(starter)
-    expected_basis = "projection (designation and practice discount)"
-    if news_moved and active_pts is not None:
-        # The projection prices the designation and practice week only; when
-        # news moved P(plays), keep = P(plays) x his if-active points, the
-        # same P the "wait" option uses.
-        expected = round(p * active_pts, 1)
-        expected_basis = "P(plays) x if-active points (news moved P(plays))"
+    expected, active_pts, p, basis, expected_basis = _valuation(starter)
 
     pool = ([{**b, "source": "bench"} for b in bench if float(b.get("projected_points") or 0) > 0]
             + [{**f, "source": "free_agent"} for f in free_agents
                if float(f.get("projected_points") or 0) > 0])
     needs_drop = open_spots is not None and open_spots <= 0
-    viable = _viable(starter, starters, pool, bench, needs_drop, check, now)
+    viable = _viable(starter, starters, pool, bench, needs_drop, check, now, taken, weeks_left)
 
     keep_ev = expected
     swap = viable[0] if viable else None
@@ -401,15 +453,18 @@ def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
     rearrange = None
     if (starter.get("gameday_status") or "").lower() != "inactive":
         rearrange = _rearrangement(starter, starters, pool, bench, needs_drop, check, now,
-                                   wait[0] if wait else None)
+                                   wait[0] if wait else None, taken, weeks_left)
         if rearrange is not None:
             wait = rearrange["fallback"]
-    wait_ev = round(keep_ev + (1.0 - p) * wait[0], 1) if wait else None
+    wait_ev = wait_points(keep_ev, active_pts, p, wait[0]) if wait else None
     # The deadline: the earliest lock among the best still-unlocked options.
     top = max((v for v, _ in viable), default=0.0)
     best_band = [r for v, r in viable if v >= top - BEST_BAND]
     locks = [parse_kickoff(r["locks_at"]) for r in best_band if r["locks_at"]]
     band_deadline = min((t for t in locks if t is not None), default=None)
+    # Whose lock that is: often not the top option's.
+    band_first = next((r["player"] for r in best_band
+                       if band_deadline and r["locks_at"] == _iso(band_deadline)), None)
 
     rearrange_step = None
     if rearrange is not None and wait is not None:
@@ -437,8 +492,9 @@ def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
         "if_active_points": active_pts,
         "play_probability": p, "play_probability_basis": basis,
         "replacements": [r for _, r in viable[:MAX_REPLACEMENTS]],
-        **({"drop_note": "roster full: a free-agent add costs the named bench player (lowest "
-                         "market value, unlocked, not Out)"}
+        **({"drop_note": "roster full: a free-agent add costs the named bench player ("
+                         + ("lowest projection" if weeks_left is not None and weeks_left <= SHORT_HORIZON
+                            else "lowest market value") + ", unlocked, not Out)"}
            if needs_drop and any(r["source"] == "free_agent" for _, r in viable[:MAX_REPLACEMENTS])
            else {}),
         "options": {
@@ -455,6 +511,8 @@ def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
                      if wait else None),
         },
     }
+    if wait:
+        plan["_fallback"] = wait[1]  # for `_allocate`; may not be in `replacements`
     name = starter["name"]
     poss = f"{name}'" if name.endswith("s") else f"{name}'s"
     if (starter.get("gameday_status") or "").lower() == "inactive":
@@ -482,7 +540,7 @@ def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
     elif swap[0] > keep_ev + SWAP_MARGIN:
         rec, deadline = "swap_now", parse_kickoff(swap[1]["locks_at"])
         why = (f"start {swap[1]['player']} ({swap[0]:.1f}) over {name} ({keep_ev:.1f} expected, "
-               f"P(plays) {p:.0%}) before {_fmt(deadline)}"
+               f"P(plays) {p:.0%}) before {_fmt(parse_kickoff(swap[1]['locks_at']))}"
                + (f" -- {poss} inactives (~{_fmt(inactives)}) come after every "
                   "replacement has locked" if not fallbacks else ""))
     else:
@@ -491,7 +549,7 @@ def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
         why = (f"keep {name} ({keep_ev:.1f} expected, {active_pts or keep_ev:.1f} if active, "
                f"P(plays) {p:.0%}) over {swap[1]['player']} ({swap[0]:.1f})"
                + (" -- a coin flip" if close else "")
-               + (f"; the alternative is gone at {_fmt(band_deadline)}"
+               + (f"; {band_first} locks {_fmt(band_deadline)}"
                   + (f", before his inactives (~{_fmt(inactives)})" if not fallbacks else "")
                   if band_deadline else ""))
         if close:
@@ -508,35 +566,131 @@ def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
     return plan
 
 
+def _committed(plan: dict) -> set:
+    """Ids the plan's recommendation starts or drops."""
+    options = plan["options"]
+    name = {"swap_now": (options.get("swap") or {}).get("player"),
+            "wait": (options.get("wait") or {}).get("fallback")}.get(plan["recommendation"])
+    row = plan.get("_fallback") if plan["recommendation"] == "wait" else None
+    row = row or next((r for r in plan["replacements"] if r["player"] == name), None)
+    return {i for i in (row.get("player_id"), row.get("drop_id")) if i} if row else set()
+
+
+def _allocate(starters: list[dict], bench: list[dict], free_agents: list[dict],
+              open_spots: int | None, now: datetime, weeks_left: int | None) -> list[dict]:
+    """One plan per at-risk starter, no two of them using the same player:
+    the starter who gains most from his best option chooses first."""
+    def plan(s, taken=frozenset()):
+        return plan_starter(s, starters, bench, free_agents, open_spots, now,
+                            taken=taken, weeks_left=weeks_left)
+
+    def gain(p):
+        o = p["options"]
+        best = max(((o[k] or {}).get("expected_points") or 0.0) for k in ("swap", "wait"))
+        return best - o["keep"]["expected_points"]
+
+    first = [(s, p) for s in starters if (p := plan(s))]
+    first.sort(key=lambda sp: -gain(sp[1]))
+    taken: frozenset = frozenset()
+    out = []
+    for s, p in first:
+        if taken:
+            p = plan(s, taken) or p
+        taken |= _committed(p)
+        p.pop("_fallback", None)
+        out.append(p)
+    return out
+
+
+def _start_first(starters: list[dict], bench: list[dict], plans: list[dict],
+                 now: datetime) -> list[dict]:
+    """At-risk bench players to start until their inactives are out.
+
+    A starter who kicks off after an at-risk bench player's inactives can still
+    replace him then, so benching the latter beforehand gives the option away:
+    Burrow (Q, Saturday) behind Cam Ward (Sunday), week 16 2026, was benched
+    outright though "Burrow if active, else Ward" was worth three points more.
+    """
+    from .projections import availability
+    used = {i for p in plans for i in _committed(p)}
+    planned = {p["player_id"] for p in plans if p["recommendation"] != "keep"}
+    options = []
+    for b in bench:
+        if b.get("player_id") in used or not risk_reasons(b) or not _usable(b, now) \
+                or (b.get("gameday_status") or "").lower() == "inactive" \
+                or availability(b.get("injury_status")) == "out":
+            continue
+        kick = _kick(b)
+        if kick is None:
+            continue
+        expected, active, p, basis, _ = _valuation(b)
+        check = max(now, kick - INACTIVES_LEAD + CHECK_AFTER)
+        for s in starters:
+            s_kick = _kick(s)
+            if s_kick is None or not _usable(s, check) or s.get("player_id") in planned \
+                    or not slot_accepts(s.get("slot"), b.get("position")):
+                continue
+            points = float(s.get("projected_points") or 0.0)
+            value = wait_points(expected, active, p, points)
+            if active is None or active <= points or value - points < START_FIRST_MARGIN:
+                continue
+            options.append((value - points, b, s, {
+                "start": b["name"], "player_id": b.get("player_id"), "slot": s.get("slot"),
+                "else_start": s["name"], "expected_points": value,
+                "else_points": round(points, 1), "gain": round(value - points, 1),
+                "if_active_points": active, "play_probability": p, "play_probability_basis": basis,
+                "check_at": _iso(check), "check_at_local": local_time(check),
+                "decision_deadline": _iso(kick), "decision_deadline_local": local_time(kick),
+                "summary": (f"start {b['name']} in {s.get('slot')} until the inactives "
+                            f"(~{_fmt(kick - INACTIVES_LEAD)}): active, he plays ({active:.1f}); out, "
+                            f"start {s['name']} ({points:.1f}, locks {_fmt(s_kick)}) before "
+                            f"{_fmt(kick)} -- {value:.1f} expected vs {points:.1f}"),
+            }))
+    options.sort(key=lambda o: -o[0])
+    out: list[dict] = []
+    seen: set = set()
+    for _, b, s, row in options:
+        if b["name"] in seen or s["name"] in seen:
+            continue
+        seen |= {b["name"], s["name"]}
+        out.append(row)
+    return out
+
+
 def plan_contingencies(starters: list[dict], bench: list[dict],
                        free_agents: list[dict] | None = None, *,
                        open_spots: int | None = None, now: datetime | None = None,
-                       free_agents_note: str | None = None) -> dict:
+                       free_agents_note: str | None = None,
+                       weeks_left: int | None = None) -> dict:
     """The late-game risk block: one plan per at-risk, unlocked starter.
 
     ``starters`` / ``bench`` / ``free_agents``: ``{name, player_id, position,
     team, slot (starters), projected_points, kickoff, locked, injury_status,
     practice_status, practice_pattern, news_flags, gameday_status}``.
     ``open_spots``: free roster spots (None: unknown, no drop named).
+    ``weeks_left``: fantasy weeks left, this one included (see `_pick_drop`).
     """
     now = now or _now()
-    plans = [p for s in starters
-             if (p := plan_starter(s, starters, bench, free_agents or [], open_spots, now))]
+    plans = _allocate(starters, bench, free_agents or [], open_spots, now, weeks_left)
+    start_first = _start_first(starters, bench, plans, now)
     plans.sort(key=lambda p: p["decision_deadline"] or "9999")
-    deadlines = [p["decision_deadline"] for p in plans if p["decision_deadline"]]
+    deadlines = [p["decision_deadline"] for p in plans + start_first if p["decision_deadline"]]
     first = parse_kickoff(min(deadlines)) if deadlines else None
     return {
         "as_of": _iso(now), "as_of_local": local_time(now), "timezone": str(LOCAL_TZ),
         "at_risk": plans,
+        # At-risk bench players worth starting until their inactives are out,
+        # because the starter preferred to them kicks off later.
+        "start_first": start_first,
         "earliest_deadline": _iso(first), "earliest_deadline_local": local_time(first),
         "free_agents_checked": free_agents is not None,
         **({"free_agents_note": free_agents_note} if free_agents_note else {}),
-        "summary": ("; ".join(p["summary"] for p in plans) if plans
+        "summary": ("; ".join(p["summary"] for p in plans + start_first) if plans or start_first
                     else "No starter with an availability question."),
         "method": ("inactives come ~90 min before each kickoff; a replacement locks at its own "
                    "kickoff. keep = his expected points; swap = the replacement's; wait = his "
                    "expected points plus a still-unlocked fallback's in the share of weeks he "
-                   "sits (1 - P(plays))."),
+                   "sits (1 - expected / if-active points)."),
     }
 
 
@@ -644,7 +798,7 @@ async def free_agent_options(league: dict, rosters: list[dict], db, season: int,
     rows = db.get_athletes_by_positions(wanted)
     pool_rows = playing_options([r for r in rows if r["id"] not in taken and _is_claimable(r)],
                                 reference=rows)
-    injury_index = status_carryover.injury_index(db)
+    injury_index = status_carryover.injury_index(db, season=season, week=week)
     inputs = [p for r in pool_rows if (p := _to_projection_input(r, opponents, injury_index))]
     if not inputs:
         return []
@@ -730,6 +884,7 @@ async def build_block(starters: list[dict], bench: list[dict], *, league: dict |
     if db is not None and any(not s.get("news_flags") for s in starters):
         try:
             starters = await asyncio.to_thread(attach_news, starters, db)
+            bench = await asyncio.to_thread(attach_news, bench, db)
         except Exception as e:  # news is additive
             logger.debug(f"[late_risk] news flags unavailable: {e}")
     positions = needed_positions(starters)
@@ -747,8 +902,12 @@ async def build_block(starters: list[dict], bench: list[dict], *, league: dict |
     if free_agents and open_spots is not None and open_spots <= 0:
         bench = await _with_values(bench, league or {}, db)
     try:
+        weeks_left = None
+        if league and week:
+            from .ros import playoff_window
+            weeks_left = max(1, playoff_window(league.get("settings"))[1] - int(week) + 1)
         return plan_contingencies(starters, bench, free_agents, open_spots=open_spots, now=now,
-                                  free_agents_note=note)
+                                  free_agents_note=note, weeks_left=weeks_left)
     except Exception as e:  # additive: never sink the briefing
         logger.warning(f"[late_risk] planner failed: {e}")
         return {"at_risk": [], "error": str(e)}

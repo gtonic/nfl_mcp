@@ -23,6 +23,13 @@ next kickoff is more than ``CARRY_ENDS_BEFORE_KICKOFF`` away. For those teams
 * Sleeper's Out / Doubtful is not a verdict on the next game: the report
   speaks where there is one, else he is Questionable (`sleeper_forward`).
 
+The same holds one step further out. A question about a LATER week than the
+team's next game (``week``: planning the week-17 final on the Wednesday of week
+16) is not answered by this week's designation at all: a Questionable says
+nothing about it, an Out / Doubtful whose return date does not reach past that
+game is an open question (`ahead_teams`). Burrow, week 16 2026, Questionable for
+Saturday, was discounted by a fifth in the following week's projection too.
+
 Reserve lists (IR, PUP, NFI, suspensions) are never touched, nor is a report
 that says Out on both fields (a multi-week injury reads that way).
 """
@@ -122,6 +129,46 @@ def carried_teams(db, now: datetime | None = None) -> dict[str, dict]:
     return out
 
 
+def ahead_teams(db, season: int | None, week: int | None,
+                now: datetime | None = None) -> dict[str, dict]:
+    """``team -> window`` for every team with a game still to play before its
+    game of ``week``: today's designations are about that earlier game.
+
+    ``next_kickoff`` in the window is the kickoff of ``week``, the game asked
+    about. Empty for the current week, or without a schedule.
+    """
+    if db is None or not season or not week or not hasattr(db, "get_week_kickoffs"):
+        return {}
+    now = now or datetime.now(UTC)
+
+    def kickoffs(wk: int) -> dict[str, datetime]:
+        return {code: when for team, kick in (db.get_week_kickoffs(int(season), wk) or {}).items()
+                if (code := normalize_team(team)) and (when := parse_kickoff(kick)) is not None}
+
+    try:
+        target = {t: k for t, k in kickoffs(int(week)).items() if k > now}
+        out: dict[str, dict] = {}
+        # Nearest earlier week first; one game in between is enough.
+        for wk in range(int(week) - 1, 0, -1):
+            pending = {t: k for t, k in kickoffs(wk).items() if k > now}
+            for team, kick in pending.items():
+                if team in target:
+                    out[team] = {"ahead": True, "game_before": kick.isoformat(),
+                                 "next_kickoff": target[team].isoformat(), "next_week": int(week)}
+            if not pending:
+                break  # that week is over, and so is every one before it
+        return out
+    except Exception as e:
+        logger.debug(f"status look-ahead: schedule unavailable: {e}")
+        return {}
+
+
+def windows(db, season: int | None = None, week: int | None = None,
+            now: datetime | None = None) -> dict[str, dict]:
+    """`carried_teams`, with `ahead_teams` of a later ``week`` on top."""
+    return {**carried_teams(db, now), **ahead_teams(db, season, week, now)}
+
+
 def _misses_next_game(return_date: str | None, window: dict) -> bool:
     """Whether the report's return date lies after the team's next game."""
     nxt = parse_kickoff(window.get("next_kickoff"))
@@ -134,6 +181,19 @@ def _misses_next_game(return_date: str | None, window: dict) -> bool:
     return back > _eastern_date(nxt)
 
 
+def _status_ahead(row: dict, window: dict) -> str | None:
+    """The report's status for a game after the team's next one."""
+    status = row.get("injury_status")
+    kind = injury_status.availability(status)
+    if _is_reserve(status) or _is_reserve(row.get("game_status")) or kind == "healthy":
+        return status
+    if _misses_next_game(row.get("return_date"), window):
+        return status if kind == "out" else "Out"
+    if kind == "out" and not row.get("return_date"):
+        return status  # nothing says he is back by then
+    return CARRIED_STATUS if kind in _OUT_KINDS else "Active"
+
+
 def forward_status(row: dict, window: dict | None) -> str | None:
     """The report row's status for the team's NEXT game.
 
@@ -142,6 +202,8 @@ def forward_status(row: dict, window: dict | None) -> str | None:
     past the next game or without a milder forward read, the status stands.
     """
     status = row.get("injury_status")
+    if window and window.get("ahead"):
+        return _status_ahead(row, window)
     if not window or injury_status.availability(status) not in _OUT_KINDS:
         return status
     forward = row.get("game_status")
@@ -169,23 +231,27 @@ def forward_reports(rows: list[dict] | None, carried: dict[str, dict] | None) ->
     return out
 
 
-def current_reports(db, now: datetime | None = None) -> list[dict]:
-    """``db.get_all_current_injuries()`` read for the coming game."""
+def current_reports(db, now: datetime | None = None, season: int | None = None,
+                    week: int | None = None) -> list[dict]:
+    """``db.get_all_current_injuries()`` read for the coming game, or for the
+    game of a later ``week``."""
     rows = list(db.get_all_current_injuries() or [])
     try:
-        return forward_reports(rows, carried_teams(db, now))
+        return forward_reports(rows, windows(db, season, week, now))
     except Exception as e:
         logger.debug(f"status carry-over skipped: {e}")
         return rows
 
 
-def injury_index(db, team_names=None, now: datetime | None = None):
+def injury_index(db, team_names=None, now: datetime | None = None,
+                 season: int | None = None, week: int | None = None):
     """`injury_match.build_injury_index` over `current_reports`, carrying the
     window (``index.carried``) so `injury_match.resolve_injury` reads Sleeper's
-    side the same way."""
+    side the same way. ``season`` / ``week``: the game week asked about; a
+    later one than the team's next game is read by `ahead_teams`."""
     from .injury_match import build_injury_index
     try:
-        carried = carried_teams(db, now)
+        carried = windows(db, season, week, now)
     except Exception as e:
         logger.debug(f"status carry-over skipped: {e}")
         carried = {}
@@ -202,6 +268,11 @@ def sleeper_forward(sleeper_status: str | None, has_report: bool, window: dict |
     already played: where the report has a row for him it speaks instead
     (None), otherwise he is `CARRIED_STATUS`. Everything else stands.
     """
+    if window and window.get("ahead") and not _is_reserve(sleeper_status):
+        kind = injury_status.availability(sleeper_status)
+        if kind in _OUT_KINDS:
+            return None if has_report else CARRIED_STATUS
+        return None if kind == "questionable" else sleeper_status
     if (not window or _is_reserve(sleeper_status)
             or injury_status.availability(sleeper_status) not in _OUT_KINDS):
         return sleeper_status

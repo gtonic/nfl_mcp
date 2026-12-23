@@ -861,7 +861,8 @@ def classify(text: str | None, owner: str = "", names: dict[str, str | None] | N
                         # "a committee of Vaki and Pacheco while Gibbs was
                         # sidelined": theirs, each of them, not the back
                         # named before it.
-                        about, *shared = _object_subjects(after[of.end():], names) or [None]
+                        found = _object_subjects(after[of.end():], names)
+                        about, shared = (found[0], found[1:]) if found else (None, [])
                     elif flag_out == "multi_week_absence" and re.match(
                             r"placed (?-i:[A-Z])", m.group(0), re.I):
                         about = _object_subject(m.group(0)[len("placed"):], names)
@@ -1250,7 +1251,7 @@ def build_index(rows: list[dict] | None, now: datetime | None = None,
                     continue  # about another week's game
             elif hit["flag"] in GAME_FLAGS and last_week:
                 continue  # about last week's game
-            elif named and named < week - 1:
+            elif named and week and named < week - 1:
                 continue  # a role two or more games ago
             conditional = bool(hit.get("conditional"))
             if conditional and hit["flag"] not in CONDITIONAL_KEEP:

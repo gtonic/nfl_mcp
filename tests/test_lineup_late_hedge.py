@@ -48,14 +48,27 @@ def test_no_fallback_still_counts_the_option_as_zero():
     assert change.get("late_swap_hedge", {}).get("fallback") is None
 
 
-def test_healthy_or_confirmed_or_later_newcomer_untouched():
+def test_healthy_or_confirmed_starter_untouched():
     for out, newcomer_kick in (
         (_a("Evans", "WR", SUN_1625, 9.1), SUN_1300),  # healthy
         (_a("Evans", "WR", SUN_1625, 9.1, injury_status="Questionable",
             gameday_status="active"), SUN_1300),  # list is out
-        (_evans(), MON),  # newcomer can still be chosen after his inactives
     ):
         change = _swap()
         _price_late_hedge(change, [("FLEX", out)],
                           [_a("Vaki", "RB", newcomer_kick, 12.1), _a("Warren", "RB", MON, 9.7)])
         assert change["gain"] == 3.0 and "late_swap_hedge" not in change
+
+
+def test_a_newcomer_who_kicks_off_later_is_the_fallback():
+    """Burrow (Q, Saturday) for Ward (Sunday), week 16 2026."""
+    burrow = _a("Burrow", "QB", "2026-12-26T21:30:00Z", 16.3, injury_status="Questionable",
+                practice_status="LP", practice_pattern="LP")
+    ward = _a("Ward", "QB", "2026-12-27T21:05:00Z", 17.0)
+    change = {"action": "swap", "bench_in": "Ward", "bench_in_points": 17.0, "bench_out": "Burrow",
+              "bench_out_points": 16.3, "slot": "QB", "out_slot": "QB", "moves": [], "gain": 0.7,
+              "reason": "Ward projects 0.7 more points"}
+    _price_late_hedge(change, [("QB", burrow)], [ward])
+    assert change["late_swap_hedge"]["fallback"] == "Ward"
+    assert change["late_swap_hedge"]["newcomer_can_wait"] is True
+    assert change["gain"] < 0

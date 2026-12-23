@@ -434,6 +434,10 @@ async def get_waiver_targets(
                   projected_points, reason}]: free agents trending up who
                   back up one of your starters, most-added first -- listed
                   apart, not ranked into targets,
+        next_week_stashes [{name, position, team, week,
+                  projected_points_next_week, gain_next_week, add_by_local,
+                  drop, note}]: free agents who help next week's lineup, not
+                  this one's, and go on waivers once they kick off,
         waiver_priority, locked_players, too_late_for_this_week,
         drop_candidates (with keep_score and role_security: a shrinking role
         ranks first; rostered players with no NFL team come first, teamless:
