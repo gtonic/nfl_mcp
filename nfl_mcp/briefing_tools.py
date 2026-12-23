@@ -606,8 +606,7 @@ async def get_weekly_briefing(
     if odds_task is not None:
         try:
             odds = await odds_task
-            odds_row = (odds.get("by_roster") or {}).get(roster_id)
-            playoff_pct = odds_row.get("playoff_pct") if odds_row else None
+            playoff_pct = rm.roster_playoff_pct(odds, roster_id)
         except Exception as e:  # the season view is additive
             logger.debug(f"playoff odds unavailable for the briefing: {e}")
     # No opponent this week (bye / unscheduled): nothing to beat, so the

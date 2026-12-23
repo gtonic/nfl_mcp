@@ -122,6 +122,7 @@ async def season_odds(league_id: str | None, week: int | None = None, db=None,
             "by_roster": {o["roster_id"]: o for o in res["odds"]},
             "playoff_teams": res.get("playoff_teams"),
             "current_week": res.get("current_week"),
+            "regular_season_complete": bool(res.get("regular_season_complete")),
             "num_sims": res.get("num_sims"),
             "source": "get_playoff_odds",
         }
@@ -147,7 +148,16 @@ async def playoff_pct_for(league_id: str | None, roster_id: int | None,
     """One roster's playoff odds in percent, or None when unknown."""
     if not league_id or roster_id is None:
         return None
-    odds = await season_odds(league_id, week, db=db)
+    return roster_playoff_pct(await season_odds(league_id, week, db=db), roster_id)
+
+
+def roster_playoff_pct(odds: dict | None, roster_id: int | None) -> float | None:
+    """One roster's percentage out of `season_odds`; None once the regular
+    season is complete. The odds are then a settled 0 or 100, which says
+    nothing about the bracket game at hand: a consolation team read as a
+    "long shot" (chase ceiling) and a semifinalist as a "safe" spot."""
+    if not odds or odds.get("regular_season_complete"):
+        return None
     row = (odds.get("by_roster") or {}).get(roster_id)
     return float(row["playoff_pct"]) if row and row.get("playoff_pct") is not None else None
 
