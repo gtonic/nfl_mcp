@@ -144,6 +144,8 @@ class PlayerAnalysis:
 
     # Health factors
     injury_status: str = "healthy"
+    # P(plays) proxy for a questionable player (`late_risk.PLAY_PROBABILITY`).
+    play_probability: float | None = None
     # None when nobody reported one. It used to default to "full", which told
     # the user an Out player had practised fully.
     practice_status: str | None = None
@@ -232,6 +234,7 @@ class PlayerAnalysis:
             "red_zone_opportunities": self.red_zone_opportunities,
             "usage_trend": self.usage_trend,
             "injury_status": self.injury_status,
+            "play_probability": self.play_probability,
             "practice_status": self.practice_status,
             "practice_pattern": self.practice_pattern,
             "practice_trend": self.practice_trend,
@@ -320,6 +323,23 @@ _HEALTH_BY_AVAILABILITY = {
     "healthy": 100, "out": 0, "doubtful": 25, "questionable": 60,
     "uncertain": 70, "unrecognised": 60,
 }
+
+
+def _cut_reasons(pp: dict) -> list[str]:
+    """The role and quarterback cuts inside a projection, in words. They move
+    it by 10-20% (DeVonta Smith, week 16 2026: both at once) and were only in
+    ``breakdown``."""
+    out = []
+    bd = pp.get("breakdown") or {}
+    role = bd.get("role_mult")
+    if isinstance(role, (int, float)) and role < 0.97:
+        why = "; ".join(str(f) for f in pp.get("role_flags") or []) or "usage down"
+        out.append(f"📉 Shrinking role ({why}): projection cut {1 - role:.0%}")
+    qb = pp.get("qb_context") or {}
+    mult = qb.get("sleeper_mult")
+    if qb.get("applied") and isinstance(mult, (int, float)) and mult < 0.97:
+        out.append(f"📉 Quarterback: {qb.get('reason') or 'starter out'} (cut {1 - mult:.0%})")
+    return out
 
 
 def injury_score(status: str | None) -> float:
@@ -904,6 +924,7 @@ class LineupOptimizer:
                 injury_data = {**(injury_data or {}), "practice_status": practice["latest"],
                                "practice_pattern": practice["pattern"]}
 
+        cuts: list[str] = []  # role / quarterback discounts in the projection
         gameday = None  # the published gameday decision's reason, if any
         # Apply projection data — or auto-project when the caller didn't supply
         # points, so start/sit works without manual point entry.
@@ -946,11 +967,13 @@ class LineupOptimizer:
                     analysis.snap_risk = pp.get("snap_risk")
                     self._unit_fallback(analysis, pp, injury_data)
                     gameday = _gameday_reason(analysis, pp)
+                    cuts = _cut_reasons(pp)
             except Exception as e:
                 logger.debug(f"Auto-projection failed for {player_name}: {e}")
 
         await self._second_opinion(analysis, player_id, scoring, season, week)
         extra_reasons = self._unit_reasons(analysis) if analysis.position in UNIT_POSITIONS else []
+        extra_reasons = [*cuts, *extra_reasons]
         if gameday:
             extra_reasons.insert(0, gameday)
         if analysis.disagreement:
@@ -968,6 +991,19 @@ class LineupOptimizer:
         analysis.confidence = round(confidence, 1)
         analysis.confidence_level = confidence_level
         analysis.reasoning = reasoning + extra_reasons
+        if availability(analysis.injury_status) == "questionable" and not analysis.gameday_status:
+            # Up front too: the discount is in the number, so nothing else on
+            # the page said why it is low or that he may not play at all.
+            from . import late_risk
+            row = late_risk.from_analysis(analysis.to_dict())
+            p, _ = late_risk.play_probability(row)
+            active = late_risk.if_active_points(row)
+            analysis.play_probability = p
+            analysis.reasoning.insert(0, (
+                f"⚠️ {analysis.injury_status}"
+                + (f" ({analysis.practice_pattern})" if analysis.practice_pattern else "")
+                + f" — plays about {p:.0%} of the time; the projection includes that"
+                + (f", {active} if active" if active else "")))
         if analysis.snap_risk:
             # Up front: the comparison shows the top three reasons only.
             analysis.reasoning.insert(0, "⚠️ Snap risk ("
@@ -1631,6 +1667,9 @@ async def compare_players_for_slot(
             "sleeper_projection": analysis.sleeper_projection,
             "consensus": analysis.consensus,
             "disagreement": analysis.disagreement,
+            "injury_status": analysis.injury_status,
+            "practice_pattern": analysis.practice_pattern,
+            "play_probability": analysis.play_probability,
             **({"snap_risk": analysis.snap_risk} if analysis.snap_risk else {}),
             "on_bye": analysis.on_bye,
             "kickoff": analysis.kickoff,

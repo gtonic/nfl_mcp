@@ -219,3 +219,12 @@ class TestAttribution:
             "His limited participation is likely procedural as the Raiders manage his reps in "
             "order for him to play on game day.")
         assert "limited_snaps" in _flags("The Raiders will manage his snaps on Sunday.")
+
+    def test_not_among_those_placed_on_injured_reserve(self):
+        assert _hits("As Auman notes, Irving wasn't included among the group of players that the "
+                     "Buccaneers placed on injured reserve Wednesday.", "bucky irving",
+                     {"irving": "bucky irving"}, "irving") == []
+
+    def test_games_already_sat_out(self):
+        assert _hits("Evans is still rehabbing his right Achilles tendon despite sitting out four "
+                     "games earlier this year.", "mike evans") == []

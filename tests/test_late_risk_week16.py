@@ -90,3 +90,17 @@ def test_briefing_marks_the_rows_the_block_overrules():
     assert recommended[1]["late_decision"]["action"] == "swap_now"
     assert "late_decision" not in recommended[2]
     assert changes[0]["late_decision"]["action"] == "start_first"
+
+
+def test_the_drop_is_who_the_remaining_lineups_miss_least():
+    """Evans, week 16: Hall (a back, unused in both weeks) goes, not Diggs."""
+    bench = [player("Diggs", "WR", EARLY, 6.9, lineup_loss=1.2),
+             player("Hall", "RB", LATE, 9.0, lineup_loss=0.0)]
+    fa = [player("Ayomanor", "WR", MNF, 8.0)]
+    plan = lr.plan_contingencies([evans()], bench, fa, open_spots=0, now=NOW, weeks_left=2)["at_risk"][0]
+    row = next(r for r in plan["replacements"] if r["player"] == "Ayomanor")
+    assert row["drop"] == "Hall"
+    # Hall locks on Sunday, before Evans' Monday list: the add comes first.
+    assert plan["recommendation"] == "wait" and row["add_by"] == iso(LATE)
+    assert plan["decision_deadline"] == iso(LATE)
+    assert "dropping Hall" in plan["summary"]

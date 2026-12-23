@@ -224,6 +224,8 @@ class TestInjuredWeeksInTheTool:
                        "games": [_game(1, team="MIA"), _game(2, team="MIA")]}}
         with patch.object(opportunity_tools, "_fetch_game_logs", AsyncMock(return_value=logs)), \
              patch.object(usage_trends, "_fetch_week_stats", AsyncMock(return_value={})), \
+             patch.object(usage_trends, "resolve_season_week",
+                          AsyncMock(return_value=(2026, 16, True))), \
              patch("nfl_mcp.sleeper_tools.get_rosters", AsyncMock(return_value=rosters)):
             out = await usage_trends.get_usage_trends(
                 league_id="L", roster_id=7, weeks=2, season=2026, through_week=2,

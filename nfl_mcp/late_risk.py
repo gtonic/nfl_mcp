@@ -284,14 +284,16 @@ def _candidates(starter: dict, starters: list[dict], pool: list[dict]) -> list[d
 
 
 def _pick_drop(bench: list[dict], keep_ids: set, at: datetime, below: float | None = None,
-               weeks_left: int | None = None) -> dict | None:
+               weeks_left: int | None = None, slot: str | None = None) -> dict | None:
     """The bench player an add would cost on a full roster, still unlocked at
-    ``at``; Out players are a separate call. Never one projected at least as
-    high as the add (``below``): he would be the better replacement.
+    ``at``; Out players are a separate call. Never one who can take ``slot``
+    and is projected at least as high as the add (``below``): he would be the
+    better replacement.
 
     Market value decides while there is a season left (a 0-point week for a
     hurt WR1 is no reason to cut him); within `SHORT_HORIZON` weeks of the end
-    it says nothing about the games still to play, so the projection does.
+    it says nothing about the games still to play: what the remaining lineups
+    lose without him does (``lineup_loss``, `_with_losses`), then the projection.
     """
     from .projections import availability
 
@@ -300,11 +302,12 @@ def _pick_drop(bench: list[dict], keep_ids: set, at: datetime, below: float | No
 
     options = [b for b in bench if b.get("player_id") not in keep_ids and _usable(b, at)
                and availability(b.get("injury_status")) != "out"
-               and (below is None or points(b) < below)]
+               and (below is None or points(b) < below
+                    or (slot is not None and not slot_accepts(slot, b.get("position"))))]
     if not options:
         return None
     if weeks_left is not None and weeks_left <= SHORT_HORIZON:
-        return min(options, key=points)
+        return min(options, key=lambda b: (float(b.get("lineup_loss") or 0.0), points(b)))
     return min(options, key=lambda b: (
         b["value"] if isinstance(b.get("value"), (int, float)) else float("inf"), points(b)))
 
@@ -333,6 +336,11 @@ def _replacement_row(c: dict, his_check: datetime | None, drop: dict | None,
         if needs_drop:
             row["drop"] = drop["name"] if drop else None
             row["drop_id"] = drop.get("player_id") if drop else None
+            # An add made only once his list is out needs a drop still
+            # unlocked then; otherwise it has to be made before the drop locks.
+            if drop and his_check is not None and not _usable(drop, his_check):
+                row["add_by"] = _iso(_kick(drop))
+                row["add_by_local"] = local_time(_kick(drop))
     return row
 
 
@@ -355,8 +363,8 @@ def _viable(starter: dict, starters: list[dict], pool: list[dict], bench: list[d
             later = check if check is not None and check > now else now
             keep_ids = {starter.get("player_id")} | taken
             points = float(x.get("projected_points") or 0.0)
-            drop = (_pick_drop(bench, keep_ids, later, points, weeks_left)
-                    or _pick_drop(bench, keep_ids, now, points, weeks_left))
+            drop = (_pick_drop(bench, keep_ids, later, points, weeks_left, starter.get("slot"))
+                    or _pick_drop(bench, keep_ids, now, points, weeks_left, starter.get("slot")))
             if drop is None:
                 continue
         rows.append((float(x.get("projected_points") or 0.0), _replacement_row(c, check, drop, needs_drop)))
@@ -493,7 +501,7 @@ def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
         "play_probability": p, "play_probability_basis": basis,
         "replacements": [r for _, r in viable[:MAX_REPLACEMENTS]],
         **({"drop_note": "roster full: a free-agent add costs the named bench player ("
-                         + ("lowest projection" if weeks_left is not None and weeks_left <= SHORT_HORIZON
+                         + ("least missed by the remaining lineups" if weeks_left is not None and weeks_left <= SHORT_HORIZON
                             else "lowest market value") + ", unlocked, not Out)"}
            if needs_drop and any(r["source"] == "free_agent" for _, r in viable[:MAX_REPLACEMENTS])
            else {}),
@@ -530,6 +538,13 @@ def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
         why = (f"wait for {poss} inactives (~{_fmt(inactives)}): if he is out, start "
                f"{wait[1]['player']} ({wait[0]:.1f}, locks {_fmt(deadline)}) -- "
                f"{wait_ev:.1f} expected vs keep {keep_ev:.1f} / swap {swap[0]:.1f}")
+        if wait[1]["source"] == "free_agent":
+            add_by = parse_kickoff(wait[1].get("add_by"))
+            why += ("; he is a free agent: add him"
+                    + (f", dropping {wait[1]['drop']}" if wait[1].get("drop") else "")
+                    + (f", before {_fmt(add_by)}, when {wait[1]['drop']} locks" if add_by else ""))
+            if add_by is not None and (deadline is None or add_by < deadline):
+                deadline = add_by
         if rearrange_step is not None and rearrange is not None:
             # The swap is the first step, and its lock the first deadline.
             plan["rearrange"] = rearrange_step
@@ -899,18 +914,42 @@ async def build_block(starters: list[dict], bench: list[dict], *, league: dict |
         except Exception as e:
             logger.warning(f"[late_risk] free agents unavailable: {e}")
             note = f"free agents unavailable ({e}): bench players only"
+    weeks_left = None
+    if league and week:
+        from .ros import playoff_window
+        weeks_left = max(1, playoff_window(league.get("settings"))[1] - int(week) + 1)
     if free_agents and open_spots is not None and open_spots <= 0:
-        bench = await _with_values(bench, league or {}, db)
+        if weeks_left is not None and weeks_left <= SHORT_HORIZON and season and week:
+            bench = await _with_losses(starters, bench, league or {}, int(season), int(week), db)
+        else:
+            bench = await _with_values(bench, league or {}, db)
     try:
-        weeks_left = None
-        if league and week:
-            from .ros import playoff_window
-            weeks_left = max(1, playoff_window(league.get("settings"))[1] - int(week) + 1)
         return plan_contingencies(starters, bench, free_agents, open_spots=open_spots, now=now,
                                   free_agents_note=note, weeks_left=weeks_left)
     except Exception as e:  # additive: never sink the briefing
         logger.warning(f"[late_risk] planner failed: {e}")
         return {"at_risk": [], "error": str(e)}
+
+
+async def _with_losses(starters: list[dict], bench: list[dict], league: dict, season: int,
+                       week: int, db) -> list[dict]:
+    """Bench rows with ``lineup_loss``, the points the remaining lineups lose
+    without each, as `get_waiver_targets` ranks its drops near the season's
+    end. Unchanged when the rest-of-season projections are unavailable."""
+    try:
+        from .roster_needs import lineup_slots
+        from .waiver_target_tools import _attach_ros, _droppable
+        rows = [dict(p) for p in (*starters, *bench)]
+        if not await asyncio.wait_for(_attach_ros(rows, league, season, week, db), 8.0):
+            return bench
+        ranked = _droppable(rows, lineup_slots(league.get("roster_positions")), set(), 1)
+        loss = {r.get("player_id"): r.get("lineup_loss") for r in ranked}
+        # Not in the ranking: he starts in the best lineup, never the cheap drop.
+        return [{**b, "lineup_loss": loss.get(b.get("player_id"), float(b.get("projected_points") or 0.0))}
+                for b in bench]
+    except Exception as e:
+        logger.debug(f"[late_risk] lineup losses unavailable for the drop: {e}")
+        return bench
 
 
 async def _with_values(bench: list[dict], league: dict, db) -> list[dict]:

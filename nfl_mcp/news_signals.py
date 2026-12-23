@@ -513,7 +513,7 @@ _RECAP_MAIN_RE = re.compile(
 # return after missing four games").
 _ABSENCE_OVER_RE = re.compile(r"\b(?:after|since|following|despite|from|off|ended|ending|snapped|"
                               r"snapping)\s+(?:(?:a|an|his|the|that|their|another)\s+)?"
-                              r"(?:\w+ly\s+)?$", re.I)
+                              r"(?:\w+ly\s+)?(?:(?:sitting|having sat|being|having been)\s+)?$", re.I)
 _ABSENCE_AHEAD_RE = re.compile(r"\b(?:will|would|eligible|can|could|must|required|has to|have to|"
                                r"needs? to|expected|likely|set|slated)\b[^,;]{0,80}$", re.I)
 # Flags that carry the week their phrase names (``week``): `build_index`

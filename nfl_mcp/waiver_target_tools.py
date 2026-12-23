@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime
+from typing import Any
 
 from . import news_signals, ros, status_carryover
 from .briefing_tools import _staleness_warnings
@@ -476,7 +477,7 @@ async def _next_week_stashes(pool: list[dict], mine: list[dict], slots: dict[str
         return []
     nxt = week + 1
     base = _week_total(mine, slots, nxt)
-    out = []
+    out: list[dict[str, Any]] = []
     for p in rows:
         gain = round(_week_total([*mine, p], slots, nxt) - base, 1)
         if gain < _MEANINGFUL_UPGRADE:
