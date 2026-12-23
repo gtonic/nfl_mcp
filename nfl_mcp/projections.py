@@ -549,6 +549,11 @@ def _depth_map(values_index: dict) -> dict[tuple[str, str], list[dict]]:
     return depth
 
 
+# A teammate whose availability multiplier is at or below this leaves his volume
+# to the others: Out, and Doubtful (1 of 60 played, see `QUESTIONABLE_REALISED`).
+PRESUMED_OUT_MULT = 0.05
+
+
 def _starters_ahead(
     depth: dict[tuple[str, str], list[dict]], team: str, position: str,
     pos_rank: int | None, status_of,
@@ -562,7 +567,7 @@ def _starters_ahead(
         if rank >= pos_rank:
             break
         name = entry.get("name")
-        if name and _injury_mult(status_of(name, team)) == 0.0:
+        if name and _injury_mult(status_of(name, team)) <= PRESUMED_OUT_MULT:
             out.append(name)
     return out
 
@@ -596,7 +601,7 @@ def _inherited_shares(
         top_rank = top.get("position_rank") or 999
         heirs = [e for e in entries
                  if (e.get("position_rank") or 999) > top_rank and e.get("name")
-                 and _injury_mult(status_of(e["name"], team)) != 0.0][:len(_HEIR_WEIGHTS)]
+                 and _injury_mult(status_of(e["name"], team)) > PRESUMED_OUT_MULT][:len(_HEIR_WEIGHTS)]
         slot = next((i for i, e in enumerate(heirs) if e.get("position_rank") == pos_rank), None)
         if slot is None:
             continue
@@ -1282,7 +1287,7 @@ class ProjectionEngine:
             "bye_reason": bye["reason"],
         }
 
-    def _status_lookup(self):
+    def _status_lookup(self, season: int | None = None, week: int | None = None):
         """``(name, team) -> injury status`` from the ESPN/CBS report table.
 
         Returns a function so a missing database degrades to "everyone
@@ -1302,7 +1307,7 @@ class ProjectionEngine:
             try:
                 from . import status_carryover
                 from .opportunity_tools import norm_name
-                rows = status_carryover.current_reports(db)
+                rows = status_carryover.current_reports(db, season=season, week=week)
                 for row in rows:
                     name = norm_name(row.get("player_name"))
                     team = normalize_team(row.get("team_id")) or ""
@@ -1355,6 +1360,7 @@ class ProjectionEngine:
         except Exception as e:  # never sink a projection on a blurb
             logger.debug(f"news signals unavailable: {e}")
             lookup.news = {}
+        lookup.week = news_signals.current_week(db) if db is not None else None
         return lookup
 
     def _qb_depth_order(self) -> dict[str, list[str]]:
@@ -1429,7 +1435,7 @@ class ProjectionEngine:
         # Depth + availability, so a backup whose starter is out inherits some
         # of the vacated volume instead of being priced as a backup.
         depth = _depth_map(values_index)
-        status_of = self._status_lookup()
+        status_of = self._status_lookup(season, week)
         # From the inactives window until the game ends, the published
         # decisions override the week's designations for the players
         # projected and for their teammates (the starting QB a receiver's
@@ -1531,7 +1537,7 @@ def _with_gameday(status_of, gameday: dict):
         return (_gameday_hit(gameday, name, team) or {}).get("status")
 
     lookup: Any = _get  # carries function attributes (see `_status_lookup`)
-    for attr in ("detail", "practice", "practice_week", "news"):
+    for attr in ("detail", "practice", "practice_week", "news", "week"):
         if hasattr(status_of, attr):
             setattr(lookup, attr, getattr(status_of, attr))
     lookup.gameday = _decision
@@ -1748,6 +1754,11 @@ def _context_one(proj: dict, depth: dict, status_of, opp_index: dict, week: int 
             proj["teammate_context"] = ctx
             conf_delta += int(ctx.get("confidence_delta") or 0)
     flags = news_signals.signals_for(news_index, name, team)
+    current = getattr(status_of, "week", None)
+    if week and current and week > current:
+        # "Ruled out", "limited on Wednesday": about this week's game, and the
+        # projection is for a later one.
+        flags = [f for f in flags if f.get("flag") not in news_signals.GAME_FLAGS]
     proj["news_flags"] = flags
     if proj.get("gameday_status") == "active":
         # Confirmed active: the week's "unlikely to play" is settled.
@@ -1990,12 +2001,14 @@ def _with_injuries(players: list[dict], db, season: int | None = None,
         return players
     from .injury_match import lookup_injury
     from .practice_reports import lookup_practice
+    from .status_carryover import windows as status_windows
+    windows = status_windows(db, season, week)
     out = []
     for p in players:
         name = p.get("name") or p.get("player_name")
         injury = p.get("injury") or {}
         if not injury.get("status"):
-            found = lookup_injury(db, name, p.get("team"))
+            found = lookup_injury(db, name, p.get("team"), windows)
             if found:
                 injury = {**injury, "status": found["status"], "source": found["source"]}
         # The week's real practice report, only for a designated player: that

@@ -115,6 +115,13 @@ _DROP_VALUE_WEIGHT = 0.6
 # this league's scoring. Market value and this week keep a smaller say.
 _DROP_ROS_WEIGHTS = {"ros": 0.5, "value": 0.3, "week": 0.2}
 _MAX_DROP_CANDIDATES = 5
+# With this many fantasy weeks left (this one included) or fewer, market value
+# no longer speaks for a player: what he adds to the remaining lineups does.
+_SHORT_HORIZON_WEEKS = 2
+_MAX_STASHES = 5
+# Free agents per position whose next week is projected for a stash. Defenses
+# are all read: their week turns on the opponent, not on who they are.
+_STASH_POOL = {"DEF": 32, "DST": 32, "K": 8, "QB": 6, "RB": 8, "WR": 8, "TE": 6}
 
 # Role security (`news_signals.role_security`, -2..+2: the role read, news
 # flags, volume borrowed from an absent teammate). A waiver target's rank
@@ -173,8 +180,26 @@ def _keep_scores(players: list[dict]) -> dict[int, float]:
     }
 
 
+def _week_points(p: dict, week: int) -> float:
+    weekly = p.get("ros_weekly") or {}
+    return float(weekly.get(week, weekly.get(str(week), 0.0)) or 0.0)
+
+
+def _week_total(players: list[dict], slots: dict[str, int], week: int) -> float:
+    """Points of the best lineup in ``week``, from the ROS weekly points."""
+    from .lineup_slots import expand_slots, optimal_lineup
+
+    def pts(p):
+        return _week_points(p, week)
+    return sum(pts(p) for p in optimal_lineup(players, expand_slots(slots), value=pts) if p)
+
+
+def _short_horizon(weeks_left: int | None) -> bool:
+    return weeks_left is not None and weeks_left <= _SHORT_HORIZON_WEEKS
+
+
 def _droppable(players: list[dict], slots: dict[str, int],
-               protected_ids: set[str]) -> list[dict]:
+               protected_ids: set[str], weeks_left: int | None = None) -> list[dict]:
     """Bench players who could go, least worth keeping first.
 
     Never anyone who starts in the best lineup or whom the manager has set as
@@ -182,6 +207,9 @@ def _droppable(players: list[dict], slots: dict[str, int],
     projections, which put a FLEX starter worth 2249 on it — and never a
     player who projects low only because he misses this week: a zero for an
     Out starter says nothing about the rest of the season.
+
+    In the last `_SHORT_HORIZON_WEEKS` (``weeks_left``) the order is what the
+    remaining lineups lose without him, then his remaining points.
     """
     starting = {id(p) for p in starting_lineup(players, slots)}
     keep = _keep_scores(players)
@@ -193,6 +221,13 @@ def _droppable(players: list[dict], slots: dict[str, int],
         and str(p.get("player_id")) not in protected_ids
         and not misses_this_week(p.get("injury_status"))
     ]
+    if _short_horizon(weeks_left) and any(p.get("ros_weekly") for p in players):
+        weeks = sorted({int(w) for p in players for w in p.get("ros_weekly") or {}})
+        full = {w: _week_total(players, slots, w) for w in weeks}
+        loss = {id(p): round(sum(full[w] - _week_total([o for o in players if o is not p], slots, w)
+                                 for w in weeks), 1) for p in bench}
+        bench.sort(key=lambda p: (loss[id(p)], _ros_of(p) or 0.0, keep[id(p)]))
+        return [{**p, "keep_score": keep[id(p)], "lineup_loss": loss[id(p)]} for p in bench]
     bench.sort(key=lambda p: (keep[id(p)], _value_of(p), p.get("projected_points") or 0.0))
     return [{**p, "keep_score": keep[id(p)]} for p in bench]
 
@@ -222,7 +257,7 @@ def _lineup_net(target: dict, drop: dict, players: list[dict],
 
 
 def _outvalues(target: dict, drop: dict, players: list[dict] | None = None,
-               slots: dict[str, int] | None = None) -> bool:
+               slots: dict[str, int] | None = None, weeks_left: int | None = None) -> bool:
     """Whether a claim is worth more than the player it would cost.
 
     Rest-of-season value decides, because a drop is permanent and this week's
@@ -233,6 +268,10 @@ def _outvalues(target: dict, drop: dict, players: list[dict] | None = None,
     target_ros, drop_ros = _ros_of(target), _ros_of(drop)
     cross = (target.get("position") and drop.get("position")
              and target.get("position") != drop.get("position"))
+    if _short_horizon(weeks_left) and players is not None and slots:
+        net = _lineup_net(target, drop, players, slots)
+        if net is not None:
+            return net > 0
     if cross and _value_of(target) > 0 and _value_of(drop) > 0:
         # Raw ROS points do not compare across positions: a backup QB's 135
         # in a one-QB league "beat" a 55-point RB the lineup actually uses.
@@ -273,13 +312,16 @@ def _worth_text(p: dict, points: bool = False) -> str:
 def _pair_drop(target: dict, players: list[dict], slots: dict[str, int],
                set_starters: set[str], open_spots: int,
                locked_ids: set[str] | None = None,
-               teamless: list[dict] | None = None) -> tuple[dict | None, str]:
+               teamless: list[dict] | None = None,
+               weeks_left: int | None = None,
+               needed: set[str] | None = None) -> tuple[dict | None, str]:
     """The player to drop for `target`, or None and why not.
 
     ``locked_ids`` are players whose game has started: Sleeper does not let
     them be dropped, so they are never offered. ``teamless`` are rostered
     players with no NFL team (`teamless.teamless_rostered`): worth nothing
-    and never locked, so they go first.
+    and never locked, so they go first. ``needed``: ids of players an earlier
+    week's lineup still wants (`_needed_before`), never the drop.
     """
     if open_spots > 0:
         return None, "Open roster spot — no drop needed."
@@ -293,11 +335,12 @@ def _pair_drop(target: dict, players: list[dict], slots: dict[str, int],
         str(p.get("player_id")) for p in players if p.get("position") == target.get("position")
     }
     handcuffs = _at_risk_handcuffs(players, slots, set_starters)
-    protected = (set_starters - same_position) | (locked_ids or set()) | set(handcuffs)
-    for candidate in _droppable([*players, target], slots, protected):
+    protected = (set_starters - same_position) | (locked_ids or set()) | set(handcuffs) \
+        | (needed or set())
+    for candidate in _droppable([*players, target], slots, protected, weeks_left):
         if candidate.get("player_id") == target.get("player_id"):
             continue
-        if _outvalues(target, candidate, players, slots):
+        if _outvalues(target, candidate, players, slots, weeks_left):
             role = candidate.get("role_security") or {}
             why = (f" Role {role['label']}: {role['reasons'][0]}."
                    if role.get("score", 0) < 0 and role.get("reasons") else "")
@@ -311,12 +354,12 @@ def _pair_drop(target: dict, players: list[dict], slots: dict[str, int],
         # Would a player whose game has started be the drop? Then the move
         # exists, just not until his game ends -- say so instead of "nobody
         # is worth less".
-        unlocked = (set_starters - same_position) | set(handcuffs)
-        for candidate in _droppable([*players, target], slots, unlocked):
+        unlocked = (set_starters - same_position) | set(handcuffs) | (needed or set())
+        for candidate in _droppable([*players, target], slots, unlocked, weeks_left):
             if candidate.get("player_id") == target.get("player_id"):
                 continue
             if str(candidate.get("player_id")) in locked_ids and _outvalues(
-                    target, candidate, players, slots):
+                    target, candidate, players, slots, weeks_left):
                 return None, (
                     f"Drop {candidate['name']} once his game is over — he is the drop, but a "
                     "player whose game has started cannot be dropped until then.")
@@ -383,6 +426,74 @@ async def _attach_ros(players: list[dict], league: dict, season: int, week: int,
             if entry.get("weekly_points"):
                 p["ros_weekly"] = entry["weekly_points"]
     return bool(by_id)
+
+
+async def _needed_before(mine: list[dict], slots: dict[str, int], league: dict,
+                         season: int, week: int, db) -> set[str]:
+    """Ids of my players the lineup of the current week still needs when
+    ``week`` is a later one: dropping them for it would cost points sooner.
+
+    Week 17 looked at from Wednesday of week 16, 2026: "add SF, drop Sean
+    Tucker", who was in that Sunday's best lineup.
+    """
+    from .news_signals import current_week
+    now_week = current_week(db) if db is not None else None
+    if not isinstance(now_week, int) or not week or week <= now_week:
+        return set()
+    rows = [{"player_id": p.get("player_id"), "position": p.get("position")} for p in mine]
+    if not await _attach_ros(rows, league, season, now_week, db):
+        return set()
+    full = _week_total(rows, slots, now_week)
+    return {str(p["player_id"]) for p in rows
+            if full - _week_total([o for o in rows if o is not p], slots, now_week) > 0.05}
+
+
+def _stash_shortlist(pool: list[dict]) -> list[dict]:
+    """The free agents worth projecting for next week, by position."""
+    out: list[dict] = []
+    for position, limit in _STASH_POOL.items():
+        rows = [p for p in pool if p.get("position") == position]
+        rows.sort(key=lambda p: -float(p.get("projected_points") or 0.0))
+        out.extend(rows[:limit])
+    return out
+
+
+async def _next_week_stashes(pool: list[dict], mine: list[dict], slots: dict[str, int],
+                             league: dict, season: int, week: int, db, *,
+                             set_starters: set[str], open_spots: int, locked_ids: set[str],
+                             teamless: list[dict], weeks_left: int) -> list[dict]:
+    """Free agents who improve NEXT week's lineup, to be added before they lock.
+
+    The targets are judged on this week's lineup, so a defense that is no help
+    now and the best one for next week's final was never shown -- and once its
+    game kicks off it sits on waivers until the waiver-day run, where the
+    priority decides. ``add_by`` is that kickoff.
+    """
+    import copy
+    rows = [copy.copy(p) for p in _stash_shortlist(pool)
+            if (p.get("waiver_timing") or {}).get("instant_add")]
+    if not rows or not await _attach_ros(rows, league, season, week, db):
+        return []
+    nxt = week + 1
+    base = _week_total(mine, slots, nxt)
+    out = []
+    for p in rows:
+        gain = round(_week_total([*mine, p], slots, nxt) - base, 1)
+        if gain < _MEANINGFUL_UPGRADE:
+            continue
+        drop, note = _pair_drop(p, mine, slots, set_starters, open_spots, locked_ids, teamless,
+                                weeks_left)
+        out.append({
+            "player_id": p.get("player_id"), "name": p.get("name"), "position": p.get("position"),
+            "team": p.get("team"), "week": nxt,
+            "projected_points_next_week": round(_week_points(p, nxt), 1), "gain_next_week": gain,
+            "add_by": p.get("kickoff"), "add_by_local": p.get("kickoff_local"),
+            "drop": drop, "drop_note": note,
+            "note": (f"+{gain} in week {nxt}: free agent until he kicks off "
+                     f"{(p.get('kickoff_local') or 'this week')[:16]}, on waivers after that"),
+        })
+    out.sort(key=lambda r: -r["gain_next_week"])
+    return out[:_MAX_STASHES]
 
 
 def _is_claimable(row: dict) -> bool:
@@ -598,7 +709,7 @@ async def get_waiver_targets(
     # not ranked -- by design -- but the fantasy-relevant ones are named, so
     # their absence is not read as "nobody worth adding" (or as "rostered").
     unsigned = unsigned_free_agents(position_rows, taken, wanted)
-    injury_index = status_carryover.injury_index(db)
+    injury_index = status_carryover.injury_index(db, season=season, week=week)
     pool_inputs = [
         p for row in pool_rows if (p := _to_projection_input(row, opponents, injury_index))
     ]
@@ -819,6 +930,7 @@ async def get_waiver_targets(
     ros_by_id = ros_data.get("by_id") or {}
     windows = (ros_data.get("meta") or {}).get("windows") or {}
     ros_weeks = sorted(set(windows.get("regular") or []) | set(windows.get("playoff") or []))
+    weeks_left = len(ros_weeks) if ros_weeks else None
     mine_ros = [sits_out_week(ros_by_id[pid], week) if pid in reserve_ids else ros_by_id[pid]
                 for pid in ros_roster_ids if pid in ros_by_id]
     for target in top:
@@ -846,11 +958,13 @@ async def get_waiver_targets(
             dropped_at=last_dropped.get(pid), now=now,
             this_week=combined["this_week_only"],
         )
+    # A move made now for a later week must not cost this week's lineup.
+    needed = await _needed_before(mine_scored, whole_slots, league, season, week, db)
     injured_held = [p for p in mine_scored if misses_this_week(p.get("injury_status"))]
     set_starters = {str(p) for p in (mine.get("starters") or []) if p}
     # A player whose game has started cannot be dropped until it ends.
     drops = [{**as_drop(t), "reason": t["reason"]} for t in teamless] + _droppable(
-        mine_scored, whole_slots, set_starters | locked_mine)[:_MAX_DROP_CANDIDATES]
+        mine_scored, whole_slots, set_starters | locked_mine | needed, weeks_left)[:_MAX_DROP_CANDIDATES]
     roster_size = sum(
         1 for slot in league.get("roster_positions") or [] if slot not in _NON_ROSTER_SLOTS
     )
@@ -858,9 +972,22 @@ async def get_waiver_targets(
     open_spots = max(0, roster_size - active_count) if roster_size else 0
     for target in top:
         drop, note = _pair_drop(target, mine_scored, whole_slots, set_starters, open_spots,
-                                locked_mine, teamless)
+                                locked_mine, teamless, weeks_left, needed)
         target["drop"] = drop
         target["drop_note"] = note
+
+    # Free agents for next week's lineup who lock before the next waiver run.
+    stashes: list[dict] = []
+    if ros_ok and week + 1 in ros_weeks:
+        timing_of = {str(t.get("player_id")): t["waiver_timing"] for t in targets}
+        try:
+            stashes = await _next_week_stashes(
+                [{**p, "waiver_timing": timing_of.get(str(p.get("player_id")))} for p in pool_scored],
+                mine_scored, whole_slots, league, season, week, db, set_starters=set_starters,
+                open_spots=open_spots, locked_ids=locked_mine, teamless=teamless,
+                weeks_left=weeks_left or 1)
+        except Exception as e:  # additive
+            logger.warning(f"next-week stashes unavailable: {e}")
 
     # Worth a claim: what the waiver strategy says to act on (claim now / add
     # now); in a FAAB league, a real lineup upgrade. Speculative adds and
@@ -944,6 +1071,9 @@ async def get_waiver_targets(
         ]),
         "replacement_levels": {k: round(v, 1) for k, v in levels.items()},
         "targets": top,
+        # No help this week, a better lineup next week, and locked onto waivers
+        # at this week's kickoff (``add_by``).
+        "next_week_stashes": stashes,
         # Bench players only (never a starter, never someone who misses just
         # this week), ranked by rest-of-season value and this week's
         # projection. Each target carries its own `drop`, paired only when he

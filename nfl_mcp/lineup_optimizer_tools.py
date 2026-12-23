@@ -871,7 +871,9 @@ class LineupOptimizer:
         # as a starter here and 0 points there).
         if not (injury_data or {}).get("status"):
             from .injury_match import lookup_injury
-            found = lookup_injury(self.db, player_name, team)
+            from .status_carryover import windows as status_windows
+            found = lookup_injury(self.db, player_name, team,
+                                  status_windows(self.db, season, week))
             if found:
                 injury_data = {**(injury_data or {}), "status": found["status"]}
                 analysis.injury_source = found["source"]

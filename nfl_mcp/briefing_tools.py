@@ -500,7 +500,7 @@ async def get_weekly_briefing(
         add_now_task = add_now.start(league_id, roster_id, season, week)
     # Sleeper's player list is not the only injury source, and around kickoff it
     # is routinely the slower one. `player_injuries` holds the ESPN reports.
-    injury_index = status_carryover.injury_index(db)
+    injury_index = status_carryover.injury_index(db, season=season, week=week)
     freshness = db.get_data_freshness()
 
     # 5) Project mine and the opponent's projected starters.
