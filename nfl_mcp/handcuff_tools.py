@@ -15,6 +15,7 @@ import asyncio
 import logging
 import re
 import time
+from datetime import UTC, datetime
 
 from .errors import create_success_response, handle_http_errors, handle_validation_error
 from .opportunity_tools import norm_name
@@ -72,6 +73,55 @@ def handcuff_from_depth(depth_chart: list[dict], starter_name: str) -> tuple[str
     if len(names) > 1:
         return names[1], "depth"
     return None, "no_backup_listed"
+
+
+def backups_behind(depth_chart: list[dict], starter_name: str) -> list[str]:
+    """Every name behind a listed starter, in depth order."""
+    found = _depth_row(depth_chart, starter_name)
+    return found[0][1:] if found is not None and found[1] == 0 else []
+
+
+def _out_status(db, name: str, team: str) -> str | None:
+    """His designation when he cannot play (Out, IR, PUP, suspended), else None."""
+    from .injury_match import lookup_injury
+    from .projections import availability
+    try:
+        status = (lookup_injury(db, name, team) or {}).get("status")
+    except Exception as e:
+        logger.debug(f"injury lookup failed for handcuff {name}: {e}")
+        return None
+    return status if availability(status) == "out" else None
+
+
+async def _waiver_state(db, league_id: str, handcuffs: list[dict]) -> str | None:
+    """Mark the unrostered handcuffs still on waivers, in place, with when they
+    clear (`ownership_tools`, the timing get_player_ownership reports). Returns
+    a warning when the timing could not be read; the status then stays
+    ``free_agent``."""
+    from . import ownership_tools, sleeper_tools
+    from .week_context import current_season_week
+    unowned = [h for h in handcuffs if h["handcuff_status"] == "free_agent"]
+    if not unowned:
+        return None
+    try:
+        now_week = await current_season_week(db)
+        league = ((await sleeper_tools.get_league(league_id)) or {}).get("league") or {}
+        if not league:
+            raise ValueError("league unavailable")
+        ctx = await ownership_tools._timing_context(
+            db, league_id, int(now_week["season"]), int(now_week["week"]))
+        for h in unowned:
+            state = ownership_tools._unrostered_status(
+                {"player_id": h["handcuff_player_id"], "team": normalize_team(h["team"])},
+                league, ctx, datetime.now(UTC))
+            h["waiver_timing"] = state["waiver_timing"]
+            if state["status"] == ownership_tools.ON_WAIVERS:
+                h["handcuff_status"] = "on_waivers"
+        return ctx.get("warning")
+    except Exception as e:
+        logger.debug(f"waiver timing unavailable for handcuffs: {e}")
+        return ("Waiver timing unavailable: a free_agent handcuff may still be on waivers — "
+                "check the app.")
 
 
 def backs_up(depth_chart: list[dict], player_name: str) -> str | None:
@@ -312,6 +362,19 @@ async def get_handcuff_map(league_id: str, roster_id: int, db=None) -> dict:
         if method == "you_roster_a_backup":
             # He is the handcuff; the starter he would replace, for context.
             entry["backs_up"] = backs_up(depth_cache[team], starter or "")
+        # A backup who is out himself inherits nothing: the next healthy man does.
+        hurt = []
+        for name in backups_behind(depth_cache[team], starter or ""):
+            status = _out_status(db, name, team)
+            if status is None:
+                handcuff_name = name
+                break
+            hurt.append({"player": name, "injury_status": status})
+        else:
+            if hurt:
+                handcuff_name, entry["match"] = None, "no_healthy_backup"
+        if hurt:
+            entry["skipped_injured"] = hurt
         if handcuff_name:
             if team not in team_athletes_cache:
                 team_athletes_cache[team] = db.get_athletes_by_team(team) or []
@@ -322,10 +385,14 @@ async def get_handcuff_map(league_id: str, roster_id: int, db=None) -> dict:
             entry["handcuff_status"] = _availability(hc_id, rostered, roster_id)
         handcuffs.append(entry)
 
-    # Priority: securable free-agent handcuffs first.
-    order = {"free_agent": 0, "unknown": 1, "rostered_by_opponent": 2, "yours": 3, None: 4}
-    handcuffs.sort(key=lambda h: order.get(h["handcuff_status"], 4))
+    timing_warning = await _waiver_state(db, league_id, handcuffs)
+
+    # Priority: securable free-agent handcuffs first, then claims.
+    order = {"free_agent": 0, "on_waivers": 1, "unknown": 2, "rostered_by_opponent": 3,
+             "yours": 4, None: 5}
+    handcuffs.sort(key=lambda h: order.get(h["handcuff_status"], 5))
     free = [h for h in handcuffs if h["handcuff_status"] == "free_agent" and h["handcuff"]]
+    claims = [h for h in handcuffs if h["handcuff_status"] == "on_waivers"]
 
     return create_success_response({
         "league_id": league_id,
@@ -335,14 +402,23 @@ async def get_handcuff_map(league_id: str, roster_id: int, db=None) -> dict:
             {"handcuff": h["handcuff"], "for_starter": h["starter"], "team": h["team"]}
             for h in free
         ],
+        "on_waivers": [
+            {"handcuff": h["handcuff"], "for_starter": h["starter"], "team": h["team"],
+             "clears_at_local": h["waiver_timing"].get("clears_at_local")}
+            for h in claims
+        ],
         "count": len(handcuffs),
         "stale": roster_state["stale"],
         "snapshot_age_seconds": roster_state["snapshot_age_seconds"],
         "warnings": ([roster_state["warning"]] if roster_state["warning"] else []) + (
+            [timing_warning] if timing_warning else []) + (
             [f"depth chart timed out for {', '.join(sorted(timed_out))}"] if timed_out else []),
         **({"partial": True, "timed_out_teams": sorted(timed_out)} if timed_out else {}),
         "message": (
             f"Mapped {len(handcuffs)} RB handcuff(s); "
             f"{len(free)} securable free-agent handcuff(s) — grab these to protect your backs."
+            + (f" {len(claims)} on waivers (claim only): "
+               + ", ".join(f"{h['handcuff']} clears {h['waiver_timing'].get('clears_at_local')}"
+                           for h in claims) + "." if claims else "")
         ),
     })

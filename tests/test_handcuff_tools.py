@@ -62,6 +62,13 @@ class TestAvailability:
         assert _availability("x", {"x": 2}, my_roster_id=1) == "rostered_by_opponent"
 
 
+@pytest.fixture(autouse=True)
+def _no_waiver_timing(monkeypatch):
+    """The waiver lookup reads Sleeper; its own tests are in
+    test_week16_small_fixes.py."""
+    monkeypatch.setattr("nfl_mcp.handcuff_tools._waiver_state", AsyncMock(return_value=None))
+
+
 class _DB:
     def __init__(self, by_id, by_team):
         self._by_id, self._by_team = by_id, by_team

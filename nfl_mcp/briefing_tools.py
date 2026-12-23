@@ -298,6 +298,27 @@ async def _late_game_risk(recommended: list[dict], my_all: list[dict], my_proj: 
         return {"at_risk": [], "error": str(e)}
 
 
+def _mark_late_decisions(recommended: list[dict], changes: list[dict], block: dict) -> None:
+    """Put the late-risk calls on the lineup rows they overrule, in place.
+
+    The recommended lineup is a points optimum on today's report; a call to
+    swap a starter news has ruled out, or to start an at-risk player until his
+    inactives, used to stand only in its own block and contradict the lineup.
+    """
+    notes = {p["player"]: {"action": p["recommendation"], "by": p.get("decision_deadline_local"),
+                           "summary": p["summary"]}
+             for p in block.get("at_risk") or [] if p.get("recommendation") in ("swap_now", "wait")}
+    for o in block.get("start_first") or []:
+        notes[o["else_start"]] = {"action": "start_first", "start": o["start"],
+                                  "by": o["decision_deadline_local"], "summary": o["summary"]}
+    for row in recommended:
+        if row.get("player") in notes:
+            row["late_decision"] = notes[row["player"]]
+    for row in changes:
+        if row.get("start") in notes:
+            row["late_decision"] = notes[row["start"]]
+
+
 async def get_weekly_briefing(
     league_id: str,
     roster_id: int | None = None,
@@ -479,7 +500,7 @@ async def get_weekly_briefing(
         add_now_task = add_now.start(league_id, roster_id, season, week)
     # Sleeper's player list is not the only injury source, and around kickoff it
     # is routinely the slower one. `player_injuries` holds the ESPN reports.
-    injury_index = status_carryover.injury_index(db)
+    injury_index = status_carryover.injury_index(db, season=season, week=week)
     freshness = db.get_data_freshness()
 
     # 5) Project mine and the opponent's projected starters.
@@ -606,8 +627,7 @@ async def get_weekly_briefing(
     if odds_task is not None:
         try:
             odds = await odds_task
-            odds_row = (odds.get("by_roster") or {}).get(roster_id)
-            playoff_pct = odds_row.get("playoff_pct") if odds_row else None
+            playoff_pct = rm.roster_playoff_pct(odds, roster_id)
         except Exception as e:  # the season view is additive
             logger.debug(f"playoff odds unavailable for the briefing: {e}")
     # No opponent this week (bye / unscheduled): nothing to beat, so the
@@ -664,6 +684,8 @@ async def get_weekly_briefing(
     late_game_risk = await _late_game_risk(
         recommended, my_all, my_proj, my_inputs, games,
         league=league, rosters=rosters, mine=mine, db=db, season=season, week=week)
+
+    _mark_late_decisions(recommended, changes, late_game_risk)
 
     # 7) Injury moves on my roster since a week ago
     from datetime import UTC, datetime, timedelta

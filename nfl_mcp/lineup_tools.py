@@ -507,7 +507,10 @@ async def _opponent_projection(league: dict, league_id: str, roster_id: int,
             return None, opp["roster_id"]
         projected = await project_players(
             inputs, scoring=league_scoring(league),
-            num_teams=int(league.get("total_rosters") or 12), season=season, week=week)
+            num_teams=int(league.get("total_rosters") or 12), season=season, week=week,
+            # His injuries: without the database every opponent starter was
+            # priced healthy here and discounted in the weekly briefing.
+            db=db)
         id_of = {(by_id[pid]["name"], by_id[pid]["team"]): pid for pid in projectable}
         candidates = {}
         for p in (projected or {}).get("projections") or []:

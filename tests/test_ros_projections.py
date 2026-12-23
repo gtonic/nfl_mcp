@@ -179,6 +179,9 @@ class TestRosProjections:
     async def test_monday_night_return_game_is_played(self, monkeypatch):
         """Return date = his Monday-night game: the Sunday estimate says one
         game missed, the team's kickoff says he plays it."""
+        # The wall clock must not decide whether that game is over.
+        monkeypatch.setattr(ros, "_played_this_week", lambda *_a, **_k: set())
+
         class KickoffDB(FakeDB):
             def get_week_kickoffs(self, season, week):
                 return {"BUF": "2026-12-22T01:15:00Z"} if week == 15 else {}

@@ -45,7 +45,7 @@ import asyncio
 import logging
 import math
 import time
-from typing import cast
+from typing import Any, cast
 
 from .errors import create_success_response
 
@@ -840,7 +840,7 @@ async def get_trade_market(
     surpluses, its situation, the natural partners with pre-scored packages
     and their acceptance likelihood, and counter offers for `offer`."""
     from . import risk_mode as rm
-    from . import sleeper_tools, trade_finder_tools
+    from . import ros, sleeper_tools, trade_finder_tools
     from .briefing_tools import _staleness_warnings
     from .database import get_shared_db
 
@@ -860,6 +860,9 @@ async def get_trade_market(
             ctx["_odds_task"].cancel()
         return create_success_response({"success": False, "error": error})
     me = cast(dict, mine)["roster_id"]
+    # Past the deadline the needs and surpluses still describe the league, but
+    # there is no partner to approach and no offer to counter.
+    deadline = ros.trade_deadline_status(ctx["league"].get("settings") or {}, ctx["week"])
 
     profiles = {rid: roster_profile(ctx, rid) for rid in ctx["scored"]}
     profiled_at = time.monotonic()
@@ -896,7 +899,7 @@ async def get_trade_market(
     my_names = _surplus_names(profiles[me])
     partners = []
     for rid, prof in profiles.items():
-        if rid == me:
+        if rid == me or deadline["passed"]:
             continue
         fit = partner_fit(profiles[me], prof, my_names, _surplus_names(prof))
         packages = sorted(by_partner.get(rid, []),
@@ -914,8 +917,10 @@ async def get_trade_market(
                   reverse=True)
     partners = partners[:max(1, int(max_partners or 5))]
 
-    counters = None
-    if offer:
+    counters: Any = None
+    if offer and deadline["passed"]:
+        counters = {"error": deadline["message"]}
+    elif offer:
         partner = offer.get("partner_roster_id")
         give_ids = [str(i) for i in offer.get("you_give") or []]
         get_ids = [str(i) for i in offer.get("you_get") or []]
@@ -940,8 +945,9 @@ async def get_trade_market(
         + "; surplus "
         + (", ".join(f"{k} {v}/10" for k, v in my_profile["surpluses"].items() if v >= MARKET_MIN_LEVEL)
            or "none")
-        + f". {len(partners)} partner(s) listed"
-        + (f"; best: {partners[0]['partner']}" if partners else "") + "."
+        + (f". {deadline['message']}" if deadline["passed"] else
+           f". {len(partners)} partner(s) listed"
+           + (f"; best: {partners[0]['partner']}" if partners else "") + ".")
     )
     return sleeper_tools.mark_roster_staleness(create_success_response({
         "league": {"league_id": league_id, "name": ctx["league"].get("name"),
@@ -953,7 +959,7 @@ async def get_trade_market(
         "counter_offers": counters,
         "risk_mode": (finder or {}).get("risk_mode"),
         "risk_reason": (finder or {}).get("risk_reason"),
-        "trade_deadline": (finder or {}).get("trade_deadline"),
+        "trade_deadline": deadline,
         "weeks_scored": ctx["weeks"],
         "minimum_gain": round(ctx["bar"], 1),
         "values_source": ctx["values"].get("source"),

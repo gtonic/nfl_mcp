@@ -235,7 +235,11 @@ PATTERNS: dict[str, tuple[str, ...]] = {
         r"\bshar(?:e|es|ed|ing) (?:the )?(?:backfield|carries|work(?:load)?|snaps|reps|touches)\b",
         r"\btime[- ]?share\b",
         r"\b1a\b",
-        r"\bhot hand\b",
+        # "ride the hot hand": a backfield decided week by week -- not "with
+        # Taylor having the hot hand" (the one back who gets the work).
+        r"\b(?:rid(?:e|es|ing)|go(?:es|ing)? with|went with|roll(?:s|ing)? with|play(?:s|ing)?|"
+        r"feed(?:s|ing)?|follow(?:s|ing)?) the hot hand\b",
+        r"\bhot[- ]hand (?:approach|backfield|situation|committee|split)\b",
         r"\bplatoon\b",
         r"\bceded (?:[\w-]+ ){0,4}(?:reps|carries|snaps|touches|work)\b",
     ),
@@ -389,14 +393,26 @@ QUESTION_FLAGS = {"lead_role", "multi_week_absence", "expected_to_play"}
 _QUESTION_RE = re.compile(r"\b(?:who|whether|which|wonder(?:s|ed|ing)?)\b[^.;]*$", re.I)
 # "may need a full practice Friday to approach Sunday without a designation",
 # "even if he is cleared to return": what would have to happen, not news.
-_HOPE_RE = re.compile(r"\b(?:need(?:s|ed)?\b|in order to|chances? to|opportunit(?:y|ies) to|"
-                      r"could help|try(?:ing)? to|hop(?:e|es|ing) to|even if)\b[^.;]{0,120}$", re.I)
+# "the Rams are hoping Adams will be ready to play", "two more opportunities
+# this week to ... put himself on track to play" (Diggs, week 16 2026, after
+# a DNP): what the team would like, not what is expected.
+_HOPE_RE = re.compile(r"\b(?:need(?:s|ed)?\b|in order to|chances? to|"
+                      r"opportunit(?:y|ies)(?: [\w']+){0,3} to|"
+                      r"could help|try(?:ing)? to|hop(?:e|es|ed|ing|eful)\b(?! and expectation)|"
+                      r"even if)\b[^.;]{0,120}$",
+                      re.I)
 _CONCESSIVE_RE = re.compile(r"^\s*(?:despite|in spite of|although|even though|though)\b[^,;]*$",
                             re.I)
 # "whether he will be placed on injured reserve" -- not "Pierce, who was
 # placed on IR" (a relative clause).
 _WHETHER_RE = re.compile(r"\b(?:whether|wonder(?:s|ed|ing)?)\b[^.;]*$", re.I)
 _NEGATION_RE = re.compile(r"(?:\b(?:not|no|never|without|yet to)\b|n't\b)[^.;,]{0,25}$", re.I)
+# "Irving wasn't included among the group of players that the Buccaneers
+# placed on injured reserve" (week 16 2026: read as his IR stint, four
+# games): whatever the relative clause says happened to the others did not
+# happen to him. Any flag.
+_NOT_AMONG_RE = re.compile(r"(?:\bnot|n't)\s+(?:\w+\s+){0,2}(?:among|one of|part of)\b[^.;]{0,100}$",
+                           re.I)
 ABSENCE_FIELDS = ("weeks", "weeks_minimum", "return_week", "season_ending")
 _COMPILED = {flag: tuple(re.compile(p, re.I) for p in pats) for flag, pats in PATTERNS.items()}
 
@@ -456,6 +472,56 @@ _IMPRESSION_RE = re.compile(
 _REPORTED_RE = re.compile(r"\b(?:said|says|acknowledged|announced|confirmed|noted|indicated|"
                           r"revealed|relayed|added|expects?|expected)\b(?: that)?[^,;]{0,40}$", re.I)
 _CLAUSE_SPLIT_RE = re.compile(r"[;:]|\s--\s|,\s(?:but|and|while|though|although)\s", re.I)
+# "Should Brown not be able to suit up versus Indianapolis, Perine could take
+# over": an inverted condition opens the sentence, and everything in it hangs
+# on it.
+_SHOULD_INVERSION_RE = re.compile(r"\s*Should (?:he|she|they|[A-Z][\w'.\-]+)\b")
+
+# --- a note about a game already played, or an absence already over -------
+# Notes keep recapping the last game for days after the week rolled over
+# (week 16 2026, Tuesday: "as lead back Jahmyr Gibbs was ruled out for Week
+# 14", "Lawrence was ruled out in advance of this past Sunday's 16-10 win",
+# "With Darius Cooper (knee) inactive, Moore played a season-high 60 percent"
+# -- four of the ten availability flags in the index that day). What follows
+# the phrase up to the end of its clause, less a trailing "after sitting out
+# last week", says which game it is about.
+_CLAUSE_END_RE = re.compile(r"[,;:]|\s--\s")
+_SUBORDINATE_RE = re.compile(r"\b(?:after|since|following|despite|having|because|when|while|"
+                             r"though|although|as|but)\b", re.I)
+# ... and for a past-game cue also an "and" ("on track to play and Daniels
+# should provide a better floor than he had last week"); a week may stand
+# behind one ("a committee of Vaki and Pacheco in the team's Week 14 win").
+_COORDINATE_RE = re.compile(r"\band\b", re.I)
+_WEEK_REF_RE = re.compile(r"\bweeks? (\d{1,2})\b", re.I)
+_PAST_GAME_RE = re.compile(
+    r"\b(?:this past|last) (?:sunday|monday|tuesday|wednesday|thursday|friday|saturday|"
+    r"week(?:end)?|time out)\b"
+    r"|\ba week ago\b|\bthe previous (?:week|game|contest)\b"
+    # A result: the game has been played.
+    r"|\b\d{1,2}-\d{1,2},? (?:overtime |road |home )?(?:win|loss|victory|defeat|tie|rout|setback)\b"
+    r"|\b(?:sunday|monday|tuesday|thursday|friday|saturday)(?: night)?'s (?:overtime |road |home |"
+    r"season-opening )?(?:win|loss|victory|defeat|tie|rout|setback)\b", re.I)
+# "With Waller (knee) inactive, the Panthers used fewer ...": the main clause
+# tells the game in the past tense -- not "..., Tremayne is in line for more".
+_RECAP_MAIN_RE = re.compile(
+    r",\s+(?:the\s+)?(?-i:[A-Z])[\w'.\-]+(?:\s+(?-i:[A-Z])[\w'.\-]+){0,2}\s+(?:\w+ly\s+)?"
+    r"(?:\w+ed|saw|took|got|ran|led|drew|caught|made|had|was|were|went|came|began|became|fell|"
+    r"rose|wound|kept|held|did|spent)\b", re.I)
+# An absence that is behind him: "returned to action in Week 14 after
+# missing two games", "after a three-week absence", "returned from a
+# multi-week absence" -- unless the clause looks ahead ("will be eligible to
+# return after missing four games").
+_ABSENCE_OVER_RE = re.compile(r"\b(?:after|since|following|despite|from|off|ended|ending|snapped|"
+                              r"snapping)\s+(?:(?:a|an|his|the|that|their|another)\s+)?"
+                              r"(?:\w+ly\s+)?(?:(?:sitting|having sat|being|having been)\s+)?$", re.I)
+_ABSENCE_AHEAD_RE = re.compile(r"\b(?:will|would|eligible|can|could|must|required|has to|have to|"
+                               r"needs? to|expected|likely|set|slated)\b[^,;]{0,80}$", re.I)
+# Flags that carry the week their phrase names (``week``): `build_index`
+# drops an availability flag about another week than the current one and a
+# role flag about a game two or more weeks back. Not the absence flags: the
+# week they name is the return.
+WEEK_BOUND_FLAGS = {"ruled_out", "unlikely_to_play", "expected_to_play", "game_time_decision",
+                    "lead_role", "committee", "benched", "snap_share_drop", "limited_snaps"}
 
 # The designated-to-return phrases (strict: a reserve-list return), and the
 # cues that a player who is out is on his way back: those plus a plain
@@ -593,7 +659,10 @@ def _subject(before: str, owner: str, names: dict[str, str | None],
     return last
 
 
+# ... also "their workhorse running back in Kenneth Walker" -- not "lead
+# back in Dowdle's absence".
 _TITLE_NAME_RE = re.compile(r"\s+(?:running back\s+|RB\s+|back\s+)?"
+                            r"(?:in\s+(?!\S+'s\b)(?!\S+\s+\S+'s\b))?"
                             r"((?-i:[A-Z][\w.'\-]+))(?:\s+((?-i:[A-Z][\w.'\-]+)))?")
 
 
@@ -617,6 +686,25 @@ def _object_subject(after: str, names: dict[str, str | None]) -> str | None:
     return None
 
 
+def _object_subjects(after: str, names: dict[str, str | None]) -> list[str]:
+    """Every known player named right after a phrase ("a committee of Vaki
+    and Pacheco", "a timeshare between Jones and Jordan Mason")."""
+    head = re.split(r"[,(;]", after, maxsplit=1)[0][:60]
+    words = [w.rstrip(".") for w in _CAP_WORD_RE.findall(head)]
+    found: list[str] = []
+    paired: set[int] = set()
+    for i, (a, b) in enumerate(itertools.pairwise(words)):
+        key = names.get(f"{a} {b}".lower())
+        if key:
+            found.append(key)
+            paired.update((i, i + 1))
+    for i, w in enumerate(words):
+        key = None if i in paired else names.get(re.sub(r"'s?$", "", w.lower()))
+        if key and key not in found:
+            found.append(key)
+    return found
+
+
 def _title_subject(after: str, names: dict[str, str | None]) -> str | None:
     """A role named as a title before the player ("bell-cow running back
     Jonathan Taylor", "lead back Breece Hall"): the player right after it."""
@@ -637,7 +725,7 @@ def _conditional(sentence: str, start: int, end: int) -> bool:
     """Whether the phrase at ``sentence[start:end]`` is inside a condition
     (see ``CONDITIONAL_FLAGS``)."""
     before, after = sentence[:start], sentence[end:]
-    if _IF_BEFORE_RE.search(before):
+    if _IF_BEFORE_RE.search(before) or _SHOULD_INVERSION_RE.match(sentence):
         return True
     clause = _CLAUSE_SPLIT_RE.split(before)[-1]
     next_clause = _CLAUSE_SPLIT_RE.split(after)[0]
@@ -652,6 +740,38 @@ def _conditional(sentence: str, start: int, end: int) -> bool:
     return bool(modal and not _REPORTED_RE.search(clause[:modal.start()]))
 
 
+def _event_window(after: str) -> str:
+    """What follows a phrase and still belongs to it: up to the end of its
+    clause, less a subordinate tail ("... Sunday after sitting out last week")."""
+    head = _CLAUSE_END_RE.split(after, maxsplit=1)[0]
+    return _SUBORDINATE_RE.split(head, maxsplit=1)[0]
+
+
+def _past_game(phrase: str, before: str, after: str) -> bool:
+    """Whether an availability phrase is about a game already played."""
+    if _PAST_GAME_RE.search(_COORDINATE_RE.split(_event_window(after), maxsplit=1)[0]):
+        return True
+    return bool(phrase.lower().endswith("inactive") and re.match(r"\s*with\b", before, re.I)
+                and _RECAP_MAIN_RE.match(after))
+
+
+def _named_week(phrase: str, after: str) -> int | None:
+    """The NFL week a phrase names ("ruled out for Week 14", "set to miss
+    Week 5"), None when it names none."""
+    m = _WEEK_REF_RE.search(phrase) or _WEEK_REF_RE.search(_event_window(after))
+    return int(m.group(1)) if m and 1 <= int(m.group(1)) <= 22 else None
+
+
+def _absence_over(before: str, phrase: str = "") -> bool:
+    """Whether an absence phrase looks back on one that has ended. A
+    season-ending injury only when he came back from it ("returned this
+    season from a season-ending ACL injury"): "after his season-ending
+    surgery" is still the absence."""
+    if re.match(r"season[- ]ending", phrase, re.I):
+        return bool(re.search(r"\b(?:from|off)\s+(?:a|an|his|the|that)\s+$", before, re.I))
+    return bool(_ABSENCE_OVER_RE.search(before)) and not _ABSENCE_AHEAD_RE.search(before)
+
+
 def classify(text: str | None, owner: str = "", names: dict[str, str | None] | None = None,
              owner_last: str = "") -> list[dict]:
     """``[{flag, about, snippet, conditional?}]`` for one blurb.
@@ -663,7 +783,11 @@ def classify(text: str | None, owner: str = "", names: dict[str, str | None] | N
     A role named as a title ("bell-cow running back Jonathan Taylor") is the
     named player's. A hit inside a condition ("if Hall can't go, Allen would
     be the lead back") carries ``conditional: True`` (``CONDITIONAL_FLAGS``);
-    an unconditional hit of the same flag and player replaces it.
+    an unconditional hit of the same flag and player replaces it. An
+    availability phrase about a game already played and an absence that is
+    over are not hits; a phrase that names its week carries ``week``
+    (``WEEK_BOUND_FLAGS``) for :func:`build_index` to hold against the
+    current one.
     """
     names = names or {}
     out: list[dict] = []
@@ -677,6 +801,9 @@ def classify(text: str | None, owner: str = "", names: dict[str, str | None] | N
                     if any(a < m.end() and m.start() < b for a, b in taken):
                         continue  # a more specific flag owns this span
                     before = sentence[:m.start()]
+                    if _NOT_AMONG_RE.search(before):
+                        taken.append((m.start(), m.end()))
+                        continue
                     if flag in QUESTION_FLAGS and (_QUESTION_RE if flag == "lead_role"
                                                    else _WHETHER_RE).search(before):
                         taken.append((m.start(), m.end()))
@@ -714,9 +841,28 @@ def classify(text: str | None, owner: str = "", names: dict[str, str | None] | N
                     else:
                         flag_out = "unlikely_to_play" if impression else flag
                     taken.append((m.start(), m.end()))
-                    about = None
+                    after = sentence[m.end():]
+                    if flag_out in AVAILABILITY_FLAGS and _past_game(m.group(0), before, after):
+                        continue  # a recap, not this week's game
+                    if flag_out in ("multi_week_absence", "week_to_week") \
+                            and _absence_over(before, m.group(0)):
+                        continue  # "after missing two games": he is back
+                    named_week = (_named_week(m.group(0), after)
+                                  if flag_out in WEEK_BOUND_FLAGS else None)
+                    about, shared = None, []
                     if flag_out == "lead_role":
                         about = _title_subject(sentence[m.end():], names)
+                        if about is not None:
+                            # "lead back Jahmyr Gibbs was ruled out for Week
+                            # 14": the title is not that week's.
+                            named_week = None
+                    elif flag_out == "committee" and (of := re.match(
+                            r"\s+(?:of|between|made up of|consisting of)\s+", after, re.I)):
+                        # "a committee of Vaki and Pacheco while Gibbs was
+                        # sidelined": theirs, each of them, not the back
+                        # named before it.
+                        found = _object_subjects(after[of.end():], names)
+                        about, shared = (found[0], found[1:]) if found else (None, [])
                     elif flag_out == "multi_week_absence" and re.match(
                             r"placed (?-i:[A-Z])", m.group(0), re.I):
                         about = _object_subject(m.group(0)[len("placed"):], names)
@@ -738,20 +884,25 @@ def classify(text: str | None, owner: str = "", names: dict[str, str | None] | N
                     activated = (flag_out == "designated_to_return" and not conditional
                                  and bool(_ACTIVATION_RE.match(m.group(0)))
                                  and not _NOT_YET_RE.search(before))
-                    prior = seen.get((flag_out, about))
-                    if prior is not None and (conditional or not prior.get("conditional")):
-                        if length and not conditional:
-                            _merge_length(prior, length)
-                        if activated:
-                            prior["activated"] = True
-                        continue
-                    hit = {"flag": flag_out, "about": about, "snippet": sentence.strip()[:240],
-                           **({"conditional": True} if conditional else {}),
-                           **({"activated": True} if activated else {}), **length}
-                    if prior is not None:
-                        out.remove(prior)
-                    seen[(flag_out, about)] = hit
-                    out.append(hit)
+                    # "expected to start in Week 15": one game's start.
+                    one_game = flag_out == "lead_role" and "start" in m.group(0).lower()
+                    for who in (about, *shared):
+                        prior = seen.get((flag_out, who))
+                        if prior is not None and (conditional or not prior.get("conditional")):
+                            if length and not conditional:
+                                _merge_length(prior, length)
+                            if activated:
+                                prior["activated"] = True
+                            continue
+                        hit = {"flag": flag_out, "about": who, "snippet": sentence.strip()[:240],
+                               **({"week": named_week} if named_week else {}),
+                               **({"one_game": True} if one_game and named_week else {}),
+                               **({"conditional": True} if conditional else {}),
+                               **({"activated": True} if activated else {}), **length}
+                        if prior is not None:
+                            out.remove(prior)
+                        seen[(flag_out, who)] = hit
+                        out.append(hit)
     return out
 
 
@@ -759,7 +910,8 @@ _ACTIVE_OUTSNAP_RE = re.compile(r"out-?snapped$", re.I)
 # A limited_snaps hit about practice reps rather than game snaps.
 _GAME_SNAP_WORDS_RE = re.compile(r"\b(?:snaps?|snap count|pitch count)\b", re.I)
 _PRACTICE_CONTEXT_RE = re.compile(
-    r"\b(?:practices?|practic(?:ed|ing)|walk-?through|session|during the week|week of prep|prep)\b"
+    r"\b(?:practices?|practic(?:ed|ing)|walk-?through|session|during the week|week of prep|prep|"
+    r"participation|participant|procedural)\b"
     # A weekday is practice unless it names the game ("Thursday night",
     # "Monday's game").
     r"|\b(?:monday|tuesday|wednesday|thursday|friday)\b(?!(?:'s)? (?:night|game|contest|matchup))",
@@ -1011,21 +1163,35 @@ def index_for(db, rows: list[dict] | None) -> dict[tuple[str, str], list[dict]]:
     import time
     news = recent_news(db)
     rows = rows or []
-    key = (str(getattr(db, "db_path", id(db))), len(rows),
+    week = current_week(db)
+    key = (str(getattr(db, "db_path", id(db))), week, len(rows),
            max((str(r.get("updated_at") or r.get("date_reported") or "") for r in rows),
                default=""),
            len(news), max((str(n.get("date_reported") or "") for n in news), default=""))
     hit = _index_cache.get("entry")
     if hit and hit[0] == key and time.monotonic() - hit[1] < INDEX_CACHE_SECONDS:
         return hit[2]
-    index = build_index(rows, news=news)
+    index = build_index(rows, news=news, week=week)
     _index_cache["entry"] = (key, time.monotonic(), index)
     return index
 
 
+def current_week(db, now: datetime | None = None) -> int | None:
+    """The NFL week the cached schedule says it is (the first one with a
+    game still to finish), for :func:`build_index`; None without a schedule."""
+    try:
+        from .week_context import infer_from_schedule
+        got = infer_from_schedule(db, now)
+    except Exception as e:
+        logger.debug(f"current week unavailable: {e}")
+        return None
+    return int(got[1]) if got else None
+
+
 def build_index(rows: list[dict] | None, now: datetime | None = None,
                 extra: list[dict] | None = None,
-                news: list[dict] | None = None) -> dict[tuple[str, str], list[dict]]:
+                news: list[dict] | None = None,
+                week: int | None = None) -> dict[tuple[str, str], list[dict]]:
     """``{(normalized name, team): [signal]}`` from stored report rows.
 
     `rows` are ``player_injuries`` rows (``player_name``, ``team_id``,
@@ -1035,6 +1201,14 @@ def build_index(rows: list[dict] | None, now: datetime | None = None,
     stored news items (:func:`news_rows` / :func:`recent_news`), read first
     so a note both carry keeps the news item's link. Each signal: ``{flag,
     weight, snippet, date_reported, source, url, from_player}``.
+
+    `week` is the current NFL week (:func:`current_week`). With it a flag
+    whose phrase names a week is held against it: an availability flag has
+    to name this week ("was ruled out for Week 14", read in week 16, is
+    history; "won't play in Week 16", written on Sunday of week 15, counts
+    although it predates the rollover), and so has a start ("expected to
+    start in Week 15"); any other role flag may not be about a game two or
+    more weeks back.
     """
     from .teams import normalize_team
     now = now or datetime.now(UTC)
@@ -1071,8 +1245,14 @@ def build_index(rows: list[dict] | None, now: datetime | None = None,
         when = _parse_date(r.get("date_reported"))
         last_week = when is not None and when < rollover
         for hit in classify(text, owner, by_team.get(team), _last_name(name)):
-            if hit["flag"] in GAME_FLAGS and last_week:
+            named = hit.get("week") if week else None
+            if named and (hit["flag"] in GAME_FLAGS or hit.get("one_game")):
+                if named != week:
+                    continue  # about another week's game
+            elif hit["flag"] in GAME_FLAGS and last_week:
                 continue  # about last week's game
+            elif named and week and named < week - 1:
+                continue  # a role two or more games ago
             conditional = bool(hit.get("conditional"))
             if conditional and hit["flag"] not in CONDITIONAL_KEEP:
                 continue  # "if he's not cleared to play"
@@ -1166,7 +1346,8 @@ def player_news(db, name: str, team: str | None, now: datetime | None = None) ->
     canon = normalize_team(team) or ""
     rows = [r for r in rows if (normalize_team(r.get("team_id")) or "") == canon]
     news = recent_news(db, now, teams=[canon])
-    return signals_for(build_index(rows, now, news=news), name, canon)
+    return signals_for(build_index(rows, now, news=news, week=current_week(db, now)),
+                       name, canon)
 
 
 def role_security(proj: dict | None) -> dict:

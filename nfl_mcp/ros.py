@@ -386,14 +386,25 @@ def expected_absence(
               if reserve else f"{status}: this week")
     if reserve and placed_on is not None:
         served = max(0, ((today or datetime.now(UTC).date()) - placed_on).days // 7)
-        if served:
-            base = max(1, IR_MIN_WEEKS - served)
+        if served >= IR_MIN_WEEKS:
+            # Nothing of the minimum is left (James Conner, on IR for 14 weeks,
+            # read "1 more week(s) of the 4-week minimum"): he is out until
+            # the team activates him.
+            base = 1
+            reason = (f"{status}: {IR_MIN_WEEKS}-week minimum served, not activated yet "
+                      f"(on the list since {placed_on.isoformat()})")
+        elif served:
+            base = IR_MIN_WEEKS - served
             reason = (f"{status}: {base} more week(s) of the {IR_MIN_WEEKS}-week minimum "
                       f"(on the list since {placed_on.isoformat()})")
     if reserve and season_week and is_preseason_list(status):
         played = max(0, int(season_week) - 1)
-        if played and IR_MIN_WEEKS - played < base:
-            base = max(1, IR_MIN_WEEKS - played)
+        if played >= IR_MIN_WEEKS:
+            base = 1
+            reason = (f"{status}: {IR_MIN_WEEKS}-week minimum served, not activated yet "
+                      f"(on the list since before week 1; {played} game(s) played)")
+        elif played and IR_MIN_WEEKS - played < base:
+            base = IR_MIN_WEEKS - played
             reason = (f"{status}: {base} more week(s) of the {IR_MIN_WEEKS}-week minimum "
                       f"(on the list since before week 1; {played} game(s) played)")
 

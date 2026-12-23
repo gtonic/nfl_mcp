@@ -72,6 +72,10 @@ async def get_playoff_bracket(league_id: str, bracket_type: str = "winners",
     from: "winner of match 2 (X vs Y)"), winners/losers once decided, and --
     with `my_roster_id` -- `my_status` (bye / alive / eliminated / champion /
     out) and `my_next` {round, week, opponent | opponent_from}.
+    The losers view adds `kind` (consolation / toilet_bowl, also the
+    `my_status` of a team in it), `advances` (in a toilet bowl the game's
+    loser) and `places`, the league places a game decides. The raw list's
+    `w` is who advances and its `p` counts within the bracket.
     """
     try:
         league_id = validate_string_input(league_id, 'league_id', max_length=20, required=True)
@@ -283,6 +287,9 @@ async def get_playoff_odds(
               'projected'|'league_average'), score_sd_source ('measured'|
               'default'|'caller'), league_score_sd, this_week_swing?,
               playoff_teams, current_week, success}
+             After the regular season: final seeds, `bracket` (with
+             my_roster_id also my_status and my_next, from the losers bracket
+             for a team outside the winners one) and `losers_bracket`.
 
     IMPORTANT FOR LLM AGENTS: Render the odds immediately without asking for confirmation.
     """

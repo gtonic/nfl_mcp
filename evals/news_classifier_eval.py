@@ -5,7 +5,12 @@ Each line: ``{id, split, source, owner, team, mates, text, labels: [[flag,
 player]]}`` -- one sentence from the stored news (``player_news``,
 ``injury_news_history``, preseason to week 5 2026), the player it is filed
 under, the teammates it names, and the flags a reader takes from it, each
-attributed to the player it is about. ``split``: ``dev`` sentences were read
+attributed to the player it is about. A flag is what the sentence says
+about the game ahead: a recap of one already played ("With McLaurin
+(hamstring) inactive, Burks saw increased snaps") carries no availability
+label. Entries 2095+ (week 16 2026: recaps, past weeks, hopes) also say the
+``week`` they were read in; a phrase that names another week ("was ruled
+out for Week 14") is then not a label either. ``split``: ``dev`` sentences were read
 while the patterns were written (a sample stratified by the old classifier's
 hits and by cue words -- fumble, inactive, if, practice, start); ``holdout``
 ones were drawn afterwards and labelled before the classifier saw them --
@@ -56,7 +61,20 @@ def predict(entry: dict, classify=None) -> set[tuple[str, str]]:
         names[" ".join(n.lower().split()[:2])] = key
     hits = classify(entry["text"], ns._norm(owner), names, ns._last_name(owner))
     return {(h["flag"], key_to_name.get(h["about"], h["about"])) for h in hits
-            if not h.get("conditional") and h["flag"] not in UNSCORED_FLAGS}
+            if not h.get("conditional") and h["flag"] not in UNSCORED_FLAGS
+            and not _other_week(h, entry.get("week"))}
+
+
+def _other_week(hit: dict, week: int | None) -> bool:
+    """`news_signals.build_index`'s reading of a phrase that names its week,
+    for an entry that says which week it was read in (``week``)."""
+    from nfl_mcp import news_signals as ns
+    named = hit.get("week")
+    if not named or not week:
+        return False
+    if hit["flag"] in ns.GAME_FLAGS or hit.get("one_game"):
+        return named != week
+    return named < week - 1
 
 
 def score(entries: list[dict], classify=None) -> dict[str, dict]:

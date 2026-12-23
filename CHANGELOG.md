@@ -188,6 +188,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Week 16 review: lineup decisions.**
+  - The late-game planner no longer overprices waiting. The fallback's share
+    now comes from the same discount as the starter's projection, so waiting
+    cannot be worth more than the better of the two outcomes.
+  - Two at-risk starters are never given the same replacement or the same drop.
+  - New `late_game_risk.start_first`: an at-risk bench player who kicks off
+    before the starter preferred to him is started until his inactives are out.
+    The affected rows in `recommended_lineup` and `changes` carry
+    `late_decision`. Example: Joe Burrow (questionable, Saturday) and Cam Ward
+    (Sunday), 19.6 expected points instead of 16.3.
+  - `analyze_lineup` prices the opponent with his injuries, as the briefing does.
+  - Start/sit answers say when a player is questionable, how often such players
+    suit up, and which role or quarterback discount is in the projection.
+- **Week 16 review: later weeks.** A question about week 17 asked during week 16
+  no longer applies this week's designations and availability news. Out players
+  stay out unless their return date falls before that game; reserve lists are
+  unchanged. `project_players` and start/sit now read statuses left over from
+  a finished game the way the briefing does.
+- **Week 16 review: waivers.**
+  - New `next_week_stashes` in `get_waiver_targets` and in the briefing's
+    `add_now`: free agents who improve next week's lineup, with the kickoff
+    after which they go on waivers.
+  - With two fantasy weeks or fewer left, drops are ranked by the points the remaining
+    lineups lose; market value is ignored.
+  - A move for a later week never drops a player this week's lineup needs.
+  - The backup of a doubtful starter inherits his volume, as for one who is out.
+- **Week 16 review: news flags.** Recaps, references to other weeks, absences
+  that have ended and hopes are no longer read as this week's availability.
+  "As lead back Jahmyr Gibbs was ruled out for Week 14" had marked him as ruled
+  out for week 16.
+- **Week 16 review: playoffs.** `get_playoff_odds` reports the consolation or
+  toilet-bowl game of a team outside the winners bracket. The losers bracket
+  names each game's winner, who advances and the league places at stake. Settled
+  playoff odds no longer drive the automatic risk mode.
+- **Week 16 review: other tools.** `get_handcuff_map` shows who is on waivers and
+  skips injured backups. `get_opportunity_projections` prefers exact names and
+  lists `unmatched` queries. `get_usage_trends` includes the current week once
+  its Sunday games are logged. `get_trade_market` lists no partners after the
+  deadline. Injury changes carry the report text of their own date. Waiver rules
+  name the weekdays of daily runs. `get_trending_players` omits the raw JSON.
 - **`get_player_ownership(roster_id=...)`: can this roster take an add now?**
   New `your_roster` {open_spots, droppable_now, locked, can_add_now,
   unlocks_at_local?, note}; with no open spot and every rostered player's
