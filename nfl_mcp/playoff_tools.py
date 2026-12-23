@@ -489,13 +489,23 @@ async def get_playoff_odds(
         # is the bracket (week 14 2026: the odds tool had nothing to say once
         # the playoffs began).
         seeds = standings_seeds(teams)
-        view = None
+        view = losers_view = None
         try:
             from .sleeper_tools import get_playoff_bracket
             br = await get_playoff_bracket(league_id, "winners")
             if br.get("success") and br.get("playoff_bracket"):
                 view = bracket_view(br["playoff_bracket"], names, seeds,
                                     playoff_week_start, my_roster_id)
+            kind = losers_bracket_kind(settings)
+            if view and view.get("my_status") == "out" and kind:
+                # Not in the winners bracket, but still playing: the losers
+                # bracket has this team's next game.
+                br = await get_playoff_bracket(league_id, "losers")
+                if br.get("success") and br.get("playoff_bracket"):
+                    losers_view = losers_bracket_view(
+                        br["playoff_bracket"], names, seeds, playoff_week_start, kind,
+                        playoff_teams, len(teams), my_roster_id)
+                    view.update({k: v for k, v in losers_view.items() if k.startswith("my_")})
         except Exception as e:
             logger.debug(f"bracket unavailable: {e}")
         final = sorted(teams, key=lambda t: seeds[t["roster_id"]])
@@ -513,6 +523,7 @@ async def get_playoff_odds(
             "weeks_remaining": 0,
             "games_remaining": 0,
             "bracket": view,
+            "losers_bracket": losers_view,
             "message": ("Regular season complete: final seeds (wins, then points for)"
                         + ("; " + f"week {folded_week} counted from final scores, not yet "
                            "booked by Sleeper" if folded_week else "")
@@ -739,6 +750,68 @@ def bracket_view(bracket: list[dict] | None, names: dict, seeds: dict[int, int],
     return out
 
 
+def losers_bracket_kind(settings: dict | None) -> str | None:
+    """``toilet_bowl`` / ``consolation`` from the league's ``playoff_type``
+    (0 / 1), None when it says neither."""
+    return {"0": "toilet_bowl", "1": "consolation"}.get(
+        str((settings or {}).get("playoff_type")))
+
+
+def losers_bracket_view(bracket: list[dict] | None, names: dict, seeds: dict[int, int],
+                        playoff_week_start: int, kind: str, playoff_teams: int,
+                        num_teams: int, my_roster_id: int | None = None) -> dict:
+    """`bracket_view` for the losers bracket, plus ``kind`` and ``advances``.
+
+    Sleeper's ``w`` is whoever moves on. In a consolation bracket that is the
+    higher score; in a toilet bowl it is the *lower* one (Ropeway week 15,
+    2026: ``w`` scored 81.7 against 136.1), so ``winner`` / ``loser`` are
+    swapped to mean the game's result. ``p`` counts within this bracket:
+    ``places`` are the league places a game decides -- from behind the
+    playoff teams in a consolation bracket, from last place in a toilet bowl.
+    ``my_status`` is ``kind`` for a team in this bracket, else ``out``.
+    """
+    toilet = kind == "toilet_bowl"
+
+    def places(p) -> list[int] | None:
+        if not p:
+            return None
+        first = num_teams - int(p) if toilet else playoff_teams + int(p)
+        return [first, first + 1]
+
+    raw = bracket or []
+    if toilet:
+        flip = {"w": "l", "l": "w"}
+        shown = [{**g, "w": g.get("l"), "l": g.get("w"),
+                  **{k: {flip.get(a, a): m for a, m in g[k].items()}
+                     for k in ("t1_from", "t2_from") if g.get(k)}} for g in raw]
+    else:
+        shown = raw
+    out: dict[str, Any] = {"kind": kind, **bracket_view(shown, names, seeds, playoff_week_start)}
+    by_match = {g.get("m"): g for g in raw}
+    for rnd in out["rounds"]:
+        for game in rnd["games"]:
+            won, lost = game["winner"], game["loser"]
+            game["advances"] = lost if toilet else won
+            game["places"] = places(by_match[game["match"]].get("p"))
+            game["placement"] = game["places"][0] if game["places"] else None
+    if my_roster_id is None:
+        return out
+    mine = [(rnd, game) for rnd in out["rounds"] for game in rnd["games"]
+            if my_roster_id in (game["team1"].get("roster_id"), game["team2"].get("roster_id"))]
+    nxt = None
+    # Every game here is for a place, so unlike the title path any open one counts.
+    for rnd, game in mine:
+        if game["winner"] is None:
+            other = game["team2"] if game["team1"].get("roster_id") == my_roster_id else game["team1"]
+            nxt = {"round": rnd["round"], "week": rnd["week"],
+                   **({"opponent": other} if other.get("roster_id") is not None
+                      else {"opponent_from": other.get("from")}),
+                   "places": game["places"]}
+            break
+    out.update(my_status=kind if mine else "out", my_next=nxt)
+    return out
+
+
 async def fold_finished_week(league_id: str, week: int, teams: list[dict], db,
                              season: int | None) -> bool:
     """Count week `week`'s results into ``teams`` (wins, points, games) when
@@ -812,4 +885,12 @@ async def describe_bracket(league_id: str, bracket_type: str = "winners",
         teams.append({"roster_id": rid,
                       "wins": float(s.get("wins") or 0) + 0.5 * float(s.get("ties") or 0),
                       "points": float(s.get("fpts") or 0) + float(s.get("fpts_decimal") or 0) / 100})
-    return bracket_view(br["playoff_bracket"], names, standings_seeds(teams), start, my_roster_id)
+    seeds = standings_seeds(teams)
+    if str(bracket_type).strip().lower() == "losers":
+        kind = losers_bracket_kind(settings)
+        if kind is None:
+            return {}  # who "won" depends on it: the raw list only
+        return losers_bracket_view(
+            br["playoff_bracket"], names, seeds, start, kind,
+            int(settings.get("playoff_teams") or DEFAULT_PLAYOFF_TEAMS), len(teams), my_roster_id)
+    return bracket_view(br["playoff_bracket"], names, seeds, start, my_roster_id)
