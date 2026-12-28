@@ -131,7 +131,7 @@ def _shape(result: dict, key: str, rows: list[dict], detail: str, roster_id: int
 
 
 def _unknown_roster(result: dict, key: str, rows: list[dict], roster_id: int) -> dict:
-    known = sorted(r.get("roster_id") for r in rows if isinstance(r.get("roster_id"), int))
+    known: list[int] = sorted(i for r in rows if isinstance(i := r.get("roster_id"), int))
     return {**result, key: [], "count": 0, "success": False,
             "error": f"roster_id {roster_id} is not in this league (roster ids: {known})"}
 

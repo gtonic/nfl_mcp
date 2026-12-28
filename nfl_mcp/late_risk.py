@@ -461,16 +461,17 @@ def _claim_options(starter: dict, free_agents: list[dict], best: float, needs_dr
                 or not slot_accepts(starter.get("slot"), f.get("position")) \
                 or (kick is not None and lands >= kick - ACTION_MARGIN):
             continue
+        his_kick = _kick(f)
         rows.append({
             "player": f["name"], "player_id": f.get("player_id"), "position": f.get("position"),
             "team": f.get("team"), "projected_points": round(points, 1),
             "injury_status": f.get("injury_status"),
-            "kickoff": _iso(_kick(f)), "kickoff_local": local_time(_kick(f)),
+            "kickoff": _iso(his_kick), "kickoff_local": local_time(his_kick),
             "claim_processes_at": _iso(lands), "claim_processes_at_local": local_time(lands),
             "on_waivers_because": claim.get("reason"),
             "needs_drop": needs_drop,
-            "unlocked_at_his_inactives": bool(check is None or _kick(f) is None
-                                              or _kick(f) - ACTION_MARGIN > check),
+            "unlocked_at_his_inactives": bool(check is None or his_kick is None
+                                              or his_kick - ACTION_MARGIN > check),
         })
     rows.sort(key=lambda r: -r["projected_points"])
     return rows[:MAX_CLAIMS]
@@ -899,7 +900,7 @@ async def free_agent_options(league: dict, rosters: list[dict], db, season: int,
             if pid not in dropped or when > dropped[pid]:
                 dropped[pid] = when
     by_key = {(i["name"], i["team"]): i for i in inputs}
-    out: dict[str, list[dict]] = {}
+    out: dict[tuple[str, str], list[dict]] = {}
     for p in (proj or {}).get("projections") or []:
         inp = by_key.get((p.get("player"), p.get("team")))
         row = from_projection(p, inp, games, now)
