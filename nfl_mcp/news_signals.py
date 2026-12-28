@@ -109,7 +109,7 @@ from __future__ import annotations
 import itertools
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 logger = logging.getLogger(__name__)
 
@@ -598,6 +598,14 @@ _QUOTES_RE = re.compile("[\"\u201c\u201d]")
 # flags from before it are about last week's game.
 WEEK_ROLLOVER_WEEKDAY = 1  # Tuesday
 WEEK_ROLLOVER_HOUR_UTC = 9
+# News within this long of a kickoff is about that game: the in-game notes
+# ("questionable to return", "ruled out for the rest of the game"), overtime
+# and the first recap. Once the game is over an availability flag from before
+# this cut-off is history (`played_games`).
+GAME_NEWS_SPAN = timedelta(hours=4)
+# How many weeks back `played_games` looks for a team's last game: a bye plus
+# the week before it, inside MAX_AGE_DAYS.
+_PLAYED_LOOKBACK_WEEKS = 2
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z'\-]+")
 
 
@@ -1164,14 +1172,17 @@ def index_for(db, rows: list[dict] | None) -> dict[tuple[str, str], list[dict]]:
     news = recent_news(db)
     rows = rows or []
     week = current_week(db)
+    played = played_games(db)
     key = (str(getattr(db, "db_path", id(db))), week, len(rows),
            max((str(r.get("updated_at") or r.get("date_reported") or "") for r in rows),
                default=""),
-           len(news), max((str(n.get("date_reported") or "") for n in news), default=""))
+           len(news), max((str(n.get("date_reported") or "") for n in news), default=""),
+           # a game that ended since: its availability flags are history now
+           len(played), max((cut.isoformat() for cut, _ in played.values()), default=""))
     hit = _index_cache.get("entry")
     if hit and hit[0] == key and time.monotonic() - hit[1] < INDEX_CACHE_SECONDS:
         return hit[2]
-    index = build_index(rows, news=news, week=week)
+    index = build_index(rows, news=news, week=week, played=played)
     _index_cache["entry"] = (key, time.monotonic(), index)
     return index
 
@@ -1188,10 +1199,61 @@ def current_week(db, now: datetime | None = None) -> int | None:
     return int(got[1]) if got else None
 
 
+def played_games(db, now: datetime | None = None) -> dict[str, tuple[datetime, int]]:
+    """``{team: (cut-off, week)}`` for each team's latest finished game, from
+    the cached schedule; {} without one.
+
+    An availability flag is about one game, the team's next one when the note
+    was written. The weekly rollover (`week_start`) only retires it on Tuesday
+    morning, and the current week (`current_week`) turns over hours before
+    that, when the Monday game ends -- and for a Thursday or Sunday team the
+    game is over days earlier. Monday of week 16 2026, planning the week-17
+    final: "Evans (Achilles) has been ruled out for Sunday's game at Kansas
+    City", written on Friday, still capped his P(plays) at 0 the day after
+    that game, and the briefing said to swap him out. The cut-off is
+    ``GAME_NEWS_SPAN`` after the kickoff, so the notes written during the game
+    go with it.
+    """
+    if db is None or not hasattr(db, "get_week_kickoffs"):
+        return {}
+    now = now or datetime.now(UTC)
+    try:
+        from .game_clock import GAME_LENGTH, parse_kickoff
+        from .teams import normalize_team
+        from .week_context import infer_from_schedule
+        got = infer_from_schedule(db, now)
+        if not got:
+            return {}
+        season, week = int(got[0]), int(got[1])
+        out: dict[str, tuple[datetime, int]] = {}
+        for wk in range(week, max(0, week - 1 - _PLAYED_LOOKBACK_WEEKS), -1):
+            for team, kickoff in (db.get_week_kickoffs(season, wk) or {}).items():
+                code, when = normalize_team(team), parse_kickoff(kickoff)
+                if not code or when is None or code in out or when + GAME_LENGTH > now:
+                    continue  # unknown, a later game already found, or not over yet
+                out[code] = (when + GAME_NEWS_SPAN, wk)
+        return out
+    except Exception as e:
+        logger.debug(f"played games unavailable: {e}")
+        return {}
+
+
+def for_week(flags: list[dict] | None, week: int | None, current: int | None) -> list[dict]:
+    """``flags`` as they bear on the game of ``week``: for a later week than
+    the current one the game flags (`GAME_FLAGS`: "ruled out", "limited on
+    Wednesday") are about a game before it and are left out."""
+    flags = list(flags or [])
+    if week and current and week > current:
+        return [f for f in flags if f.get("flag") not in GAME_FLAGS]
+    return flags
+
+
 def build_index(rows: list[dict] | None, now: datetime | None = None,
                 extra: list[dict] | None = None,
                 news: list[dict] | None = None,
-                week: int | None = None) -> dict[tuple[str, str], list[dict]]:
+                week: int | None = None,
+                played: dict[str, tuple[datetime, int]] | None = None,
+                ) -> dict[tuple[str, str], list[dict]]:
     """``{(normalized name, team): [signal]}`` from stored report rows.
 
     `rows` are ``player_injuries`` rows (``player_name``, ``team_id``,
@@ -1209,6 +1271,10 @@ def build_index(rows: list[dict] | None, now: datetime | None = None,
     although it predates the rollover), and so has a start ("expected to
     start in Week 15"); any other role flag may not be about a game two or
     more weeks back.
+
+    `played` (:func:`played_games`) says when each team's latest game was
+    over: an availability flag reported before that is about that game, not
+    the next one, unless its phrase names a later week.
     """
     from .teams import normalize_team
     now = now or datetime.now(UTC)
@@ -1253,6 +1319,9 @@ def build_index(rows: list[dict] | None, now: datetime | None = None,
                 continue  # about last week's game
             elif named and week and named < week - 1:
                 continue  # a role two or more games ago
+            over = (played or {}).get(team) if hit["flag"] in AVAILABILITY_FLAGS else None
+            if over and when is not None and when < over[0] and not (named and named > over[1]):
+                continue  # about a game his team has played since
             conditional = bool(hit.get("conditional"))
             if conditional and hit["flag"] not in CONDITIONAL_KEEP:
                 continue  # "if he's not cleared to play"
@@ -1346,7 +1415,8 @@ def player_news(db, name: str, team: str | None, now: datetime | None = None) ->
     canon = normalize_team(team) or ""
     rows = [r for r in rows if (normalize_team(r.get("team_id")) or "") == canon]
     news = recent_news(db, now, teams=[canon])
-    return signals_for(build_index(rows, now, news=news, week=current_week(db, now)),
+    return signals_for(build_index(rows, now, news=news, week=current_week(db, now),
+                                   played=played_games(db, now)),
                        name, canon)
 
 

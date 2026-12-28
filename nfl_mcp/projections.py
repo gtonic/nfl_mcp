@@ -1753,12 +1753,10 @@ def _context_one(proj: dict, depth: dict, status_of, opp_index: dict, week: int 
         if ctx:
             proj["teammate_context"] = ctx
             conf_delta += int(ctx.get("confidence_delta") or 0)
-    flags = news_signals.signals_for(news_index, name, team)
-    current = getattr(status_of, "week", None)
-    if week and current and week > current:
-        # "Ruled out", "limited on Wednesday": about this week's game, and the
-        # projection is for a later one.
-        flags = [f for f in flags if f.get("flag") not in news_signals.GAME_FLAGS]
+    # "Ruled out", "limited on Wednesday": about this week's game -- not read
+    # when the projection is for a later one.
+    flags = news_signals.for_week(news_signals.signals_for(news_index, name, team),
+                                  week, getattr(status_of, "week", None))
     proj["news_flags"] = flags
     if proj.get("gameday_status") == "active":
         # Confirmed active: the week's "unlikely to play" is settled.

@@ -14,8 +14,7 @@ and was wrong both times:
 2. "`daily_waivers=1`, therefore instant" — also false; the league's own app
    showed the claim processing on the waiver day anyway. Which days daily
    waivers actually run is encoded in `daily_waivers_days` (`daily_run_days`), and
-   the observed processing time (~09:05 CEST) matches none of the exposed
-   fields.
+   on the day before each of them every add is a claim (`waiver_status`).
 
 So the honest output is the configuration plus a pointer to the app, which
 shows the real answer per player. Inventing the verdict here is what caused the
@@ -57,12 +56,18 @@ def daily_run_days(settings: dict | None) -> list[str] | None:
     Friday (12) and Saturday (6), none on Sunday, Monday or Tuesday. What sets
     3 apart from 0 is not known; no run was seen on such a day.
     """
+    days = _daily_run_indexes(settings)
+    return None if days is None else [_WEEKDAYS[i] for i in days]
+
+
+def _daily_run_indexes(settings: dict | None) -> list[int] | None:
+    """`daily_run_days` as weekday indexes (Monday 0)."""
     settings = settings or {}
     mask = settings.get("daily_waivers_days")
     if not settings.get("daily_waivers") or isinstance(mask, bool) or not isinstance(mask, int) \
             or not 0 < mask < 4 ** 7:
         return None
-    return [day for i, day in enumerate(_WEEKDAYS) if mask >> (2 * i) & 3 == 1]
+    return [i for i in range(7) if mask >> (2 * i) & 3 == 1]
 
 
 def waiver_rules(league: dict | None) -> dict:
@@ -93,8 +98,10 @@ def waiver_rules(league: dict | None) -> dict:
             "Daily waivers are enabled"
             + (f" and run on {', '.join(run_days)}" if run_days else
                "; the days they run could not be read")
-            + f" (`daily_waivers_days` {settings.get('daily_waivers_days')}). An add may "
-            f"still be a claim processed on {day or 'the waiver day'}."
+            + f" (`daily_waivers_days` {settings.get('daily_waivers_days')}). On the day "
+            "before a run every add is a claim, processed in that run and not instantly; a "
+            f"player whose game has kicked off is a claim for the {day or 'waiver day'} run. "
+            "See each player's `waiver_strategy`."
         )
     else:
         note = (
@@ -134,22 +141,38 @@ def waiver_rules(league: dict | None) -> dict:
 # When a claim processes, and what that means for priority
 # ---------------------------------------------------------------------------
 #
-# Observed in both leagues' processed claims (Sept 2026): waivers run every
-# day at about midnight US Pacific (06:20-07:10 UTC, ~09:00 Vienna), whether or
-# not `daily_waivers` is set, and `daily_waivers_hour` (0 in both) matches that
-# hour in Pacific time. What a run holds:
+# Read off both leagues' processed moves of the 2026 season (17 weeks: 253
+# claims, 243 free-agent adds), in US Pacific time:
 #
-# - a dropped player clears on the run `waiver_clear_days` calendar days (US
-#   Pacific) after the drop: dropped Wednesday 00:34 PT with 2 clear days, he
-#   cleared in Friday's run;
-# - a player whose game has kicked off is locked on waivers until the next run
-#   on `waiver_day_of_week` — last week's game counts until that run;
-# - everyone else is a free agent, an instant add (free_agent transactions
-#   appear in both leagues between runs, daily waivers or not).
+# - the weekly run is at midnight on `waiver_day_of_week` (processed 00:06 to
+#   00:10), and `daily_waivers_hour` (0 in both) matches that hour. A player
+#   whose game has kicked off is locked on waivers until it -- last week's
+#   game counts until that run;
+# - a dropped player is on waivers for `waiver_clear_days` days less an hour,
+#   counted from the drop and not from midnight: with 2 clear days, 11 of 11
+#   claims on such a player processed 47h00 to 47h10 after the drop, at any
+#   hour (dropped Monday 16:19, claimed Wednesday 15:28); with 1 clear day,
+#   23h05 after it;
+# - under daily waivers (`daily_waivers`, runs on the days of
+#   `daily_waivers_days`: Wednesday to Saturday in that league) every add on
+#   the day before a run is a claim, processed in that run. From Tuesday to
+#   Friday the league made no free-agent add all season, where the weekly
+#   league made 81, and 83 claims processed in its Thursday, Friday and
+#   Saturday runs, each placed the day before. From Saturday's run until
+#   Monday its adds were instant;
+# - without daily waivers nothing runs between two weekly runs: a claim on a
+#   locked player waits for the waiver day, a dropped player clears on his
+#   own clock, and everyone else is a free agent.
 #
-# Every time here is an estimate to within the run's own spread, which never
-# matters against a kickoff. `daily_run_days` is reported, not used here: if a
-# daily league skips a day's run, a claim lands later than stated.
+# An earlier reading -- "waivers run every day at about midnight Pacific in
+# both leagues", from the first three weeks -- took drops made in Wednesday's
+# run and cleared 47 hours later, at 23:20, for a daily run. It put a drop's
+# clearing up to 23 hours early (dropped Friday noon: "clears Sunday 09:00
+# Vienna, in time for the early games", in fact Sunday 20:00), and from
+# Wednesday's run on it called every add in the daily league instant.
+#
+# Every time here is an estimate: a run takes six to ten minutes, a drop's
+# clearing up to ten, and the app stays the authority.
 SLEEPER_TZ = ZoneInfo("America/Los_Angeles")
 
 # Trending-add rank (Sleeper's league-agnostic list, most added first) that
@@ -173,20 +196,69 @@ def _run_on(day, hour: int) -> datetime:
     return datetime.combine(day, time(hour), tzinfo=SLEEPER_TZ).astimezone(UTC)
 
 
+def _waiver_day(settings: dict) -> int:
+    wday = settings.get("waiver_day_of_week")
+    return wday if isinstance(wday, int) and not isinstance(wday, bool) and 0 <= wday < 7 else 2
+
+
+def _run_weekdays(settings: dict) -> set[int]:
+    """Weekdays (Monday 0) with a waiver run: the waiver day, and under daily
+    waivers the days of `daily_waivers_days` -- every day when daily waivers
+    are on and the days cannot be read."""
+    wday = _waiver_day(settings)
+    if not settings.get("daily_waivers"):
+        return {wday}
+    days = _daily_run_indexes(settings)
+    return {wday, *days} if days is not None else set(range(7))
+
+
 def next_run(league: dict | None, after: datetime, weekly: bool = False) -> datetime:
-    """The first waiver run strictly after `after` — any day, or only on the
-    league's waiver day with ``weekly``."""
+    """The first waiver run strictly after `after`: on one of the league's
+    run days (the waiver day; under daily waivers the days of
+    `daily_waivers_days` as well), or only on the waiver day with ``weekly``."""
     settings = (league or {}).get("settings") or {}
     hour = _run_hour(settings)
-    wday = settings.get("waiver_day_of_week")
-    wday = wday if isinstance(wday, int) and 0 <= wday < 7 else 2
+    days = {_waiver_day(settings)} if weekly else _run_weekdays(settings)
     day = after.astimezone(SLEEPER_TZ).date()
     for _ in range(15):
         run = _run_on(day, hour)
-        if run > after and (not weekly or day.weekday() == wday):
+        if run > after and day.weekday() in days:
             return run
         day += timedelta(days=1)
     return _run_on(day, hour)  # unreachable with a valid weekday
+
+
+def drop_period(clear_days: int) -> timedelta:
+    """How long a dropped player stays on waivers: the clear days less an
+    hour, from the drop (observed 47h00-47h10 and 23h05; see above)."""
+    return timedelta(hours=24 * clear_days - 1) if clear_days > 0 else timedelta(0)
+
+
+def _claim_run(league: dict | None, at: datetime) -> datetime | None:
+    """Daily waivers: the run an add made at ``at`` waits for -- the next
+    run, when it comes on that Pacific day or the one after -- else None (as
+    far as daily waivers go, an instant add). None without daily waivers or
+    readable run days."""
+    settings = (league or {}).get("settings") or {}
+    if _daily_run_indexes(settings) is None:
+        return None
+    run = next_run(league, at)
+    ahead = (run.astimezone(SLEEPER_TZ).date() - at.astimezone(SLEEPER_TZ).date()).days
+    return run if ahead <= 1 else None
+
+
+def _free_from(league: dict | None, at: datetime) -> datetime:
+    """When a player whose waiver period ends at ``at`` is an instant add,
+    should nobody claim him: ``at``, or under daily waivers the last of the
+    runs that follow day on day (Wednesday's run: Saturday's). With a run
+    every day there is no such moment, and ``at`` stands."""
+    free = at
+    for _ in range(7):
+        run = _claim_run(league, free)
+        if run is None:
+            return free
+        free = run
+    return at
 
 
 def waiver_status(
@@ -209,6 +281,10 @@ def waiver_status(
     for a free agent, whose add is instant (``claim_processes_at_local``
     "instant") — and ``in_time_for_kickoff`` whether that is before this
     week's game (None without a kickoff, False once it has started).
+    ``clears_at`` is when he is an instant add should nobody claim him: the
+    same moment, except under daily waivers, where the days before the next
+    runs are claim days too (locked until Wednesday's run, free from
+    Saturday's).
     """
     now = now or datetime.now(UTC)
     settings = (league or {}).get("settings") or {}
@@ -216,25 +292,28 @@ def waiver_status(
     for game, label in ((previous_kickoff, "last week's game"), (kickoff, "his game")):
         if game is not None and game <= now:
             clears = next_run(league, game, weekly=True)
-            if clears > now:
+            if clears >= now:  # through the run itself: a move timed at it is a claim
                 holds.append((clears, f"locked on waivers since {label} kicked off, "
                                       "until the waiver-day run"))
     if dropped_at is not None:
         clear_days = settings.get("waiver_clear_days")
         clear_days = clear_days if isinstance(clear_days, int) and clear_days >= 0 else 2
-        drop_day = dropped_at.astimezone(SLEEPER_TZ).date()
-        clears = _run_on(drop_day + timedelta(days=clear_days), _run_hour(settings))
-        if clears <= dropped_at:
-            clears = next_run(league, dropped_at)
-        if clears > now:
+        ends = dropped_at + drop_period(clear_days)
+        # Under daily waivers a period that ends on a claim day runs on to
+        # that day's run: dropped in Wednesday's run, claimed in Thursday's.
+        clears = _claim_run(league, ends) or ends
+        if clears >= now:
             holds.append((clears, f"dropped {cast(str, local_time(dropped_at))[:16]}, on waivers "
                                   f"for {clear_days} clear day(s)"))
+    if not holds and (run := _claim_run(league, now)) is not None:
+        holds.append((run, "daily waivers: an add on the day before a run is a claim, "
+                           "processed in that run"))
     # Without either kickoff the game lock cannot be ruled out, so "free
     # agent" would be a guess — the first failure mode in the module docstring.
     known = bool(holds) or kickoff is not None or previous_kickoff is not None
     if holds:
-        clears_at, reason = max(holds)
-        processes = clears_at
+        processes, reason = max(holds)
+        clears_at = _free_from(league, processes)
     elif known:
         clears_at, reason, processes = None, "free agent — no waiver period running", now
     else:
@@ -453,6 +532,11 @@ def priority_strategy(
                                           f"the claim processes {status['claim_processes_at_local'][:16]}, "
                                           "after his kickoff.")))
     if worth == "low":
+        if status["on_waivers"] and cost == 0:
+            # Nothing is saved by waiting for free agency: the claim is free.
+            return result(DONT_BOTHER, (
+                "Not worth a roster move. If you still want him, claim him rather than "
+                f"wait: {who}{spend or ' — a claim costs you no places'}."))
         if status["on_waivers"] and not contested:
             return result(WAIT, (f"Not worth priority. If you still want him, wait {wait_for} "
                                  "and add him as a free agent."))

@@ -31,11 +31,23 @@ LAST_SUNDAY = datetime(2026, 9, 20, 17, 0, tzinfo=UTC)
 WED_RUN = datetime(2026, 9, 23, 7, 0, tzinfo=UTC)
 
 
-def _league(clear_days=2, daily=0, teams=10, waiver_type=0, budget=100):
+def _league(clear_days=2, daily=0, teams=10, waiver_type=0, budget=100, days=None):
     return {"total_rosters": teams, "settings": {
         "waiver_type": waiver_type, "waiver_budget": budget, "waiver_day_of_week": 2,
         "waiver_clear_days": clear_days, "daily_waivers": daily, "daily_waivers_hour": 0,
+        **({"daily_waivers_days": days} if days is not None else {}),
     }}
+
+
+def _daily(**kw):
+    """Daily waivers as the league that has them runs them: Wednesday to
+    Saturday (`daily_waivers_days` 1372), one clear day."""
+    return _league(**{"clear_days": 1, "daily": 1, "days": 1372, "teams": 12, **kw})
+
+
+def _pt(month, day, hour, minute=0):
+    """A UTC instant for a US Pacific (PDT) wall-clock time in 2026."""
+    return datetime(2026, month, day, hour, minute, tzinfo=UTC) + timedelta(hours=7)
 
 
 def _roster(position):
@@ -91,10 +103,18 @@ class TestGameClock:
 
 
 class TestWaiverTiming:
-    def test_runs_are_midnight_pacific(self):
+    def test_runs_are_midnight_pacific_on_the_run_days(self):
         monday = datetime(2026, 9, 21, 12, tzinfo=UTC)
-        assert next_run(_league(), monday) == datetime(2026, 9, 22, 7, tzinfo=UTC)
+        # Without daily waivers nothing runs between two weekly runs.
+        assert next_run(_league(), monday) == WED_RUN
         assert next_run(_league(), monday, weekly=True) == WED_RUN
+        # Daily waivers run on their days: Wednesday to Saturday here.
+        assert next_run(_daily(), monday) == WED_RUN
+        assert next_run(_daily(), WED_RUN) == WED_RUN + timedelta(days=1)
+        assert next_run(_daily(), _pt(9, 26, 12)) == WED_RUN + timedelta(days=7)
+        assert next_run(_daily(), _pt(9, 26, 12), weekly=True) == WED_RUN + timedelta(days=7)
+        # Days that cannot be read: every day, as before.
+        assert next_run(_league(daily=1), monday) == datetime(2026, 9, 22, 7, tzinfo=UTC)
 
     def test_last_weeks_game_locks_him_until_waiver_day(self):
         monday = datetime(2026, 9, 21, 12, tzinfo=UTC)
@@ -108,22 +128,40 @@ class TestWaiverTiming:
                                now=WED_RUN + timedelta(hours=1))
         assert status["instant_add"] is True and status["on_waivers"] is False
 
-    def test_clear_days_count_pacific_calendar_days(self):
-        # Observed: dropped Wed 07:34 UTC with 2 clear days, cleared in Friday's run.
-        drop = datetime(2026, 9, 16, 7, 34, tzinfo=UTC)
+    def test_a_drop_clears_on_its_own_clock(self):
+        # Observed with 2 clear days, 11 of 11: a claim on a dropped player
+        # processed 47h00-47h10 after the drop, whatever the hour -- dropped
+        # Monday 16:19 Pacific, claimed Wednesday 15:28. Counting calendar
+        # days to a midnight run said Wednesday 00:00, 15 hours early.
+        drop = _pt(8, 31, 16, 19)
         status = waiver_status(_league(), kickoff=SUNDAY, dropped_at=drop,
                                now=drop + timedelta(minutes=5))
-        assert status["clears_at"] == datetime(2026, 9, 18, 7, tzinfo=UTC).isoformat()
+        assert status["on_waivers"] is True and status["instant_add"] is False
+        assert status["clears_at"] == _pt(9, 2, 15, 19).isoformat()
+        assert status["claim_processes_at"] == status["clears_at"]
+        after = waiver_status(_league(), kickoff=SUNDAY, previous_kickoff=LAST_SUNDAY,
+                              dropped_at=_pt(9, 23, 16), now=_pt(9, 25, 15, 30))
+        assert after["instant_add"] is True
+
+    def test_a_drop_on_friday_noon_misses_the_early_sunday_games(self):
+        # Dropped Friday 12:00 Pacific: on waivers until Sunday 11:00, an hour
+        # after the early kickoffs -- not "cleared in Sunday's midnight run".
+        early = _pt(9, 27, 10)
+        status = waiver_status(_league(), kickoff=early, dropped_at=_pt(9, 25, 12),
+                               now=_pt(9, 25, 13))
+        assert status["clears_at"] == _pt(9, 27, 11).isoformat()
+        assert status["in_time_for_kickoff"] is False
 
     def test_thursday_game_with_two_clear_days_is_too_late(self):
-        drop = datetime(2026, 9, 23, 16, tzinfo=UTC)          # Wednesday afternoon
+        drop = datetime(2026, 9, 23, 16, tzinfo=UTC)          # Wednesday 09:00 Pacific
         tnf = datetime(2026, 9, 25, 0, 15, tzinfo=UTC)
         two = waiver_status(_league(clear_days=2), kickoff=tnf, dropped_at=drop,
                             now=drop + timedelta(minutes=1))
         one = waiver_status(_league(clear_days=1), kickoff=tnf, dropped_at=drop,
                             now=drop + timedelta(minutes=1))
         assert two["in_time_for_kickoff"] is False
-        assert one["in_time_for_kickoff"] is True          # Thursday's run, before TNF
+        assert one["in_time_for_kickoff"] is True          # Thursday 08:00, before TNF
+        assert one["clears_at"] == _pt(9, 24, 8).isoformat()
 
     def test_no_kickoffs_is_unknown_not_free_agent(self):
         status = waiver_status(_league(), now=WED_RUN)
@@ -136,6 +174,75 @@ class TestWaiverTiming:
             {"status": "failed", "status_updated": ms + 5000, "drops": {"p2": 3}},
         ])
         assert set(drops) == {"p1"} and drops["p1"] == WED_RUN
+
+
+class TestDailyWaivers:
+    """The daily league's season of moves (2026, 17 weeks): from Tuesday to
+    Friday (US Pacific) not one free-agent add, where the weekly league made
+    81; 83 claims processed in the Thursday, Friday and Saturday runs, each
+    placed the day before; instant adds from Saturday's run until Monday."""
+
+    def _status(self, now, **kw):
+        args = {"kickoff": SUNDAY, "previous_kickoff": LAST_SUNDAY, "now": now, **kw}
+        return waiver_status(_daily(), **args)
+
+    def test_an_add_the_day_before_a_run_is_a_claim(self):
+        thursday = _pt(9, 24, 10)
+        status = self._status(thursday)
+        assert status["on_waivers"] is True and status["instant_add"] is False
+        assert "daily waivers" in status["reason"]
+        assert status["claim_processes_at"] == _pt(9, 25, 0).isoformat()   # Friday's run
+        assert status["in_time_for_kickoff"] is True
+        # An instant add only after the last run of the week, Saturday's.
+        assert status["clears_at"] == _pt(9, 26, 0).isoformat()
+
+    def test_a_thursday_claim_misses_thursday_night(self):
+        status = self._status(_pt(9, 24, 10), kickoff=TNF)
+        assert status["instant_add"] is False and status["in_time_for_kickoff"] is False
+
+    def test_instant_from_saturdays_run_until_monday(self):
+        for now in (_pt(9, 26, 1), _pt(9, 27, 9), _pt(9, 28, 1)):
+            status = self._status(now, kickoff=now + timedelta(hours=12), previous_kickoff=LAST_SUNDAY)
+            assert status["instant_add"] is True and status["on_waivers"] is False, now
+
+    def test_a_locked_player_is_claimed_wednesday_and_free_from_saturday(self):
+        monday = datetime(2026, 9, 21, 12, tzinfo=UTC)
+        status = self._status(monday)
+        assert status["claim_processes_at"] == WED_RUN.isoformat()
+        assert status["clears_at"] == _pt(9, 26, 0).isoformat()
+        assert "locked on waivers" in status["reason"]
+
+    def test_a_drop_in_a_run_is_claimed_in_the_next_one(self):
+        # Observed eleven times: dropped in a run at 00:06, claimed 24h00 later.
+        drop = _pt(9, 23, 0, 6)
+        status = self._status(drop + timedelta(hours=2), dropped_at=drop)
+        assert status["claim_processes_at"] == _pt(9, 24, 0).isoformat()
+        assert "dropped" in status["reason"]
+
+    def test_a_weekend_drop_clears_on_its_own_clock(self):
+        # Observed: dropped Saturday 13:12, the claim processed Sunday 12:17.
+        drop = _pt(9, 26, 13, 12)
+        status = self._status(drop + timedelta(hours=1), dropped_at=drop,
+                              kickoff=_pt(9, 27, 13, 25))
+        assert status["claim_processes_at"] == _pt(9, 27, 12, 12).isoformat()
+        assert status["clears_at"] == status["claim_processes_at"]
+        assert status["in_time_for_kickoff"] is True
+
+    def test_weekly_waivers_have_no_claim_days(self):
+        status = waiver_status(_league(), kickoff=SUNDAY, previous_kickoff=LAST_SUNDAY,
+                               now=_pt(9, 24, 10))
+        assert status["instant_add"] is True
+
+    def test_waiting_for_free_agency_means_saturday(self):
+        monday = datetime(2026, 9, 21, 12, tzinfo=UTC)
+        out = priority_strategy(_daily(), _roster(3), worth="medium", demand="low",
+                                kickoff=SUNDAY, previous_kickoff=LAST_SUNDAY, now=monday)
+        assert out["recommendation"] == WAIT and out["wait_days"] == 5
+        assert "2026-09-26T09:00" in out["reason"]
+        # A Thursday-night player has no Saturday to wait for.
+        tnf = priority_strategy(_daily(), _roster(3), worth="medium", demand="low",
+                                kickoff=TNF, previous_kickoff=LAST_SUNDAY, now=monday)
+        assert tnf["recommendation"] == CLAIM_NOW and "only after his kickoff" in tnf["reason"]
 
 
 class TestPriorityStrategy:
@@ -176,6 +283,14 @@ class TestPriorityStrategy:
 
     def test_low_worth_contested_is_not_worth_it(self):
         assert self._run(worth="low", demand="high")["recommendation"] == DONT_BOTHER
+
+    def test_low_worth_last_in_line_is_not_told_to_wait(self):
+        # 10th of 10: "Not worth priority ... wait until he clears" had it
+        # backwards, a claim costs the last in line nothing.
+        out = self._run(worth="low", position=10)
+        assert out["recommendation"] == DONT_BOTHER and out["claim_cost_places"] == 0
+        assert "claim him rather than wait" in out["reason"]
+        assert self._run(worth="low")["recommendation"] == WAIT
 
     def test_faab_league_has_no_priority_strategy(self):
         assert self._run(league=_league(waiver_type=2)) is None

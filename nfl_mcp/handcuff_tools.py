@@ -404,6 +404,9 @@ async def get_handcuff_map(league_id: str, roster_id: int, db=None) -> dict:
         ],
         "on_waivers": [
             {"handcuff": h["handcuff"], "for_starter": h["starter"], "team": h["team"],
+             # A claim lands at the first; he is an instant add from the
+             # second (under daily waivers days later, after the week's last run).
+             "claim_processes_at_local": h["waiver_timing"].get("claim_processes_at_local"),
              "clears_at_local": h["waiver_timing"].get("clears_at_local")}
             for h in claims
         ],
@@ -418,7 +421,8 @@ async def get_handcuff_map(league_id: str, roster_id: int, db=None) -> dict:
             f"Mapped {len(handcuffs)} RB handcuff(s); "
             f"{len(free)} securable free-agent handcuff(s) — grab these to protect your backs."
             + (f" {len(claims)} on waivers (claim only): "
-               + ", ".join(f"{h['handcuff']} clears {h['waiver_timing'].get('clears_at_local')}"
+               + ", ".join(f"{h['handcuff']}, a claim processes "
+                           f"{h['waiver_timing'].get('claim_processes_at_local')}"
                            for h in claims) + "." if claims else "")
         ),
     })

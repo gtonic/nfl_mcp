@@ -111,16 +111,61 @@ async def _refresh_snaps(db, season: int, week: int) -> dict:
     return {"fetched": fetched, "written": written, "weeks": weeks}
 
 
+def _finished_teams(db, season: int, week: int) -> set[str]:
+    """Teams whose game of ``week`` is over (`game_clock`); empty without a
+    cached schedule."""
+    from .game_clock import progress_of, week_games
+    return {team for team, game in week_games(db, season, week).items()
+            if progress_of(game) >= 1.0}
+
+
+def _rows_of_teams(db, rows: list[dict], teams: set[str]) -> list[dict]:
+    """``rows`` of the players on ``teams``; a player without a known team is
+    left out, he comes with the completed week."""
+    from .teams import normalize_team
+    try:
+        known = db.get_athletes_by_ids([str(r.get("player_id")) for r in rows]) or {}
+    except Exception as e:
+        logger.debug(f"usage rows: no team lookup, this week skipped: {e}")
+        return []
+    if not isinstance(known, dict):
+        return []
+    return [r for r in rows
+            if normalize_team((known.get(str(r.get("player_id"))) or {}).get("team_id")) in teams]
+
+
 async def _refresh_usage(db, season: int, week: int) -> dict:
+    """Weekly usage rows (targets, routes, red-zone work, snap share): the
+    last completed week, and of this week the games that are over.
+
+    The rolling averages read the weeks before the one asked about, so a look
+    at the current week needs only the last one. A look at *next* week does not
+    wait for the week to turn over: Monday of week 16 2026, setting the week-17
+    final, start/sit still read week 15 as the latest usage -- a receiver with
+    one target on Sunday was "trending up", one with thirteen "trending down".
+    Sleeper fills its weekly stats while a game runs, so of the current week
+    only the rows of teams whose game has ended are stored; half a game is not
+    a week of usage.
+    """
     from . import sleeper_tools
-    # Rolling usage averages read completed weeks: the last one.
-    weeks = [week - 1] if week > 1 else []
+    weeks, finished = ([week - 1] if week > 1 else []), set()
+    if week >= 1:
+        finished = await asyncio.to_thread(_finished_teams, db, season, week)
+        if finished:
+            weeks.append(week)
     fetched = written = 0
     for wk in weeks:
         rows = await sleeper_tools._fetch_weekly_usage_stats(season, wk, force=True)
         fetched += len(rows or [])
+        if rows and wk == week:
+            rows = await asyncio.to_thread(_rows_of_teams, db, rows, finished)
         if rows:
             written += await asyncio.to_thread(db.upsert_usage_stats, rows)
+    if written:
+        # The per-week team target totals are cached; a week that just gained
+        # games would keep the totals of the teams it had before.
+        from .lineup_tools import clear_usage_cache
+        clear_usage_cache()
     return {"fetched": fetched, "written": written, "weeks": weeks}
 
 

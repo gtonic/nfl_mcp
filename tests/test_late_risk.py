@@ -292,6 +292,60 @@ class TestEdges:
         assert lr.needed_positions([player("A", "RB", EARLY, 5, slot="RB")]) == []
 
 
+class TestWaiverClaims:
+    """Monday of week 16 2026, planning the week-17 final around Mike Evans
+    (Q): the fallback was Keenan Allen, same game, on waivers until
+    Wednesday's run. The planner moves bench players and instant adds only,
+    so the plan named no free agent at all."""
+    WED_RUN = datetime(2026, 10, 14, 7, 0, tzinfo=UTC)
+
+    def _claim(self, name="Keenan Allen", pts=8.4, kick=MNF, lands=None, pos="WR"):
+        lands = lands or self.WED_RUN
+        return player(name, pos, kick, pts, claim={
+            "processes_at": lands.isoformat(), "processes_at_local": "2026-10-14T09:00:00+02:00",
+            "reason": "locked on waivers since last week's game kicked off, until the waiver-day run"})
+
+    def _plan(self, fa, bench=None, now=None, **kw):
+        bench = [player("Bench WR", "WR", LATE, 6.0)] if bench is None else bench
+        return lr.plan_contingencies([evans(), flex()], bench, fa, now=now or NOW - timedelta(days=4),
+                                     **kw)["at_risk"][0]
+
+    def test_a_claim_that_lands_in_time_is_listed_not_weighed(self):
+        plan = self._plan([self._claim()], open_spots=0)
+        assert [c["player"] for c in plan["waiver_claims"]] == ["Keenan Allen"]
+        row = plan["waiver_claims"][0]
+        assert row["claim_processes_at"] == "2026-10-14T07:00:00Z" and row["needs_drop"] is True
+        assert row["on_waivers_because"].startswith("locked on waivers")
+        # Same game as Evans: still movable when his inactives are out.
+        assert row["unlocked_at_his_inactives"] is True
+        # Not a replacement the planner moves: the options are as without him.
+        assert all(r["player"] != "Keenan Allen" for r in plan["replacements"])
+        without = self._plan([], open_spots=0)
+        assert plan["options"] == without["options"]
+        assert plan["recommendation"] == without["recommendation"]
+        assert plan["summary"].startswith(without["summary"])
+        assert "on waivers: Keenan Allen (8.4) -- a claim processes Wed 14.10. 09:00, before Mike Evans' kickoff" in plan["summary"]
+        assert "ahead of you in the waiver order" in plan["waiver_claims_note"]
+
+    def test_only_claims_that_beat_the_movable_options_and_fit_the_slot(self):
+        fa = [self._claim("Worse", 5.0), self._claim("A Back", 12.0, pos="RB"),
+              self._claim("Better", 9.0), self._claim("Best", 9.5)]
+        plan = self._plan(fa)
+        assert [c["player"] for c in plan["waiver_claims"]] == ["Best", "Better"]
+        early = self._plan([self._claim("Early", 9.0, kick=EARLY)])["waiver_claims"][0]
+        assert early["unlocked_at_his_inactives"] is False
+
+    def test_a_claim_landing_after_his_kickoff_is_no_use(self):
+        plan = self._plan([self._claim(lands=MNF + timedelta(hours=7))])
+        assert "waiver_claims" not in plan and "on waivers" not in plan["summary"]
+
+    def test_instant_free_agents_stay_in_the_options(self):
+        plan = self._plan([player("FA WR", "WR", LATE, 11.0), self._claim("Claim WR", 12.0)],
+                          open_spots=1)
+        assert plan["options"]["swap"]["player"] == "FA WR"
+        assert [c["player"] for c in plan["waiver_claims"]] == ["Claim WR"]
+
+
 class TestBuildBlock:
     async def test_free_agents_timeout_degrades_to_bench(self, monkeypatch):
         async def slow(*_a, **_k):
@@ -339,6 +393,30 @@ class TestFreeAgentOptions:
         assert [r["name"] for r in out] == ["Free One"]
         assert out[0]["kickoff"] == iso(LATE) and out[0]["projected_points"] == 7.6
         assert [i["name"] for i in proj.call_args.args[0]] == ["Free One"]
+
+
+    async def test_a_player_locked_on_waivers_comes_with_his_claim(self):
+        """Monday: last week's game locks him until Wednesday's run, days
+        before his next kickoff. He used to be left out as "not instant"."""
+        monday = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
+        next_sunday = EARLY + timedelta(days=7)
+        db = MagicMock()
+        db.get_week_opponents = MagicMock(return_value={"LV": "BUF", "BUF": "LV"})
+        db.get_athletes_by_positions = MagicMock(return_value=[
+            {"id": "1", "full_name": "Locked One", "position": "WR", "team_id": "LV",
+             "status": "Active", "raw": {"depth_chart_order": 1}}])
+        db.get_all_current_injuries = MagicMock(return_value=[])
+        db.get_week_game_states = MagicMock(side_effect=lambda season, week: {
+            "LV": {"kickoff": iso(next_sunday if week == 7 else EARLY)}})
+        projections = {"projections": [{"player": "Locked One", "team": "LV", "position": "WR",
+                                        "projected_points": 8.4}]}
+        league = {"league_id": "L", "settings": {"waiver_day_of_week": 2, "waiver_clear_days": 2}}
+        with patch("nfl_mcp.projections.project_players", AsyncMock(return_value=projections)), \
+             patch("nfl_mcp.sleeper_tools.get_transactions", AsyncMock(return_value={"transactions": []})):
+            out = await lr.free_agent_options(league, [], db, 2026, 7, ["WR"], now=monday)
+        assert [r["name"] for r in out] == ["Locked One"]
+        assert out[0]["claim"]["processes_at"] == "2026-10-21T07:00:00+00:00"
+        assert "locked on waivers" in out[0]["claim"]["reason"]
 
 
 class TestWiring:

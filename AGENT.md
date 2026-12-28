@@ -85,11 +85,11 @@ All 80 tools, grouped by the `nfl_mcp/tools/` module that defines them (season: 
 | `get_league` | season, offseason, full | `league` | Get league information with input validation. |
 | `get_league_drafts` | offseason, full | `league` | Fetch all drafts for a league. |
 | `get_league_users` | season, offseason, full | `league` | Get league users with input validation. |
-| `get_matchups` | season, full | `league` | Get league matchups with input validation. |
+| `get_matchups` | season, full | `league` | Get a week's matchups: each roster's lineup and points. |
 | `get_nfl_state` | season, offseason, full | `league` | Get NFL state - no validation needed as it has no parameters. |
 | `get_playoff_bracket` | season, full | `league` | Get the playoff bracket (winners or losers). |
 | `get_playoff_odds` | season, full | `league` | Compute playoff probabilities via Monte-Carlo of the rest of the season. |
-| `get_rosters` | season, offseason, full | `league` | Get league rosters with input validation. |
+| `get_rosters` | season, offseason, full | `league` | Get the league's rosters: who is on which team. |
 | `get_traded_picks` | offseason, full | `league` | Get traded picks with input validation. |
 | `get_transactions` | season, offseason, full | `league` | Get COMPLETED league transactions for a week (adds, drops, trades, waivers). |
 | `get_trending_players` | season, offseason, full | `league` | Get trending players with validation (returns objects including counts and 'enriched'). |

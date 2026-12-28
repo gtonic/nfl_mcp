@@ -31,6 +31,10 @@ decision", gameday list not published yet) this works out:
   that seating and the swap becomes the first step (``rearrange``) and the
   first deadline.
 
+- **waiver_claims**: players on waivers who would beat every replacement
+  above and whose claim lands before both kickoffs (`_claim_options`). Listed,
+  not weighed: a claim cannot wait for the inactives, and it can lose.
+
 Two at-risk starters never count on the same replacement, nor on dropping the
 same player (`plan_contingencies`). ``start_first`` covers the opposite seat: an
 at-risk player on the bench whose inactives come before the kickoff of the
@@ -427,6 +431,52 @@ def _rearrangement(starter: dict, starters: list[dict], pool: list[dict], bench:
     return best
 
 
+MAX_CLAIMS = 3
+
+
+def _claim_options(starter: dict, free_agents: list[dict], best: float, needs_drop: bool,
+                   taken: frozenset = frozenset(), check: datetime | None = None) -> list[dict]:
+    """Players on waivers who would beat every replacement the planner can
+    move (``best`` points), for his slot: a claim on each lands before his own
+    kickoff and before the starter's.
+
+    The planner's options are bench players and instant adds, which can wait
+    for the inactives. Early in the week nearly every unrostered player is
+    locked on waivers until the waiver-day run, and under daily waivers every
+    add on the day before a run is a claim: Monday of week 16 2026, planning
+    the week-17 final around Mike Evans (Q), the answer was Keenan Allen -- same
+    game, on waivers until Wednesday's run -- and the plan showed no free agent
+    at all. A claim is not a move for the inactives, so these are listed, not
+    weighed: it costs the roster spot when it processes, and it can lose.
+    ``unlocked_at_his_inactives`` says whether the claimed player could still
+    take the slot once the starter's list is out (``check``).
+    """
+    kick = _kick(starter)
+    rows = []
+    for f in free_agents:
+        claim = f.get("claim")
+        points = float(f.get("projected_points") or 0.0)
+        lands = parse_kickoff((claim or {}).get("processes_at"))
+        if not claim or lands is None or points <= best or f.get("player_id") in taken \
+                or not slot_accepts(starter.get("slot"), f.get("position")) \
+                or (kick is not None and lands >= kick - ACTION_MARGIN):
+            continue
+        his_kick = _kick(f)
+        rows.append({
+            "player": f["name"], "player_id": f.get("player_id"), "position": f.get("position"),
+            "team": f.get("team"), "projected_points": round(points, 1),
+            "injury_status": f.get("injury_status"),
+            "kickoff": _iso(his_kick), "kickoff_local": local_time(his_kick),
+            "claim_processes_at": _iso(lands), "claim_processes_at_local": local_time(lands),
+            "on_waivers_because": claim.get("reason"),
+            "needs_drop": needs_drop,
+            "unlocked_at_his_inactives": bool(check is None or his_kick is None
+                                              or his_kick - ACTION_MARGIN > check),
+        })
+    rows.sort(key=lambda r: -r["projected_points"])
+    return rows[:MAX_CLAIMS]
+
+
 def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
                  free_agents: list[dict], open_spots: int | None,
                  now: datetime, *, taken: frozenset = frozenset(),
@@ -446,9 +496,11 @@ def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
 
     pool = ([{**b, "source": "bench"} for b in bench if float(b.get("projected_points") or 0) > 0]
             + [{**f, "source": "free_agent"} for f in free_agents
-               if float(f.get("projected_points") or 0) > 0])
+               if float(f.get("projected_points") or 0) > 0 and not f.get("claim")])
     needs_drop = open_spots is not None and open_spots <= 0
     viable = _viable(starter, starters, pool, bench, needs_drop, check, now, taken, weeks_left)
+    claims = _claim_options(starter, free_agents, max((v for v, _ in viable), default=0.0),
+                            needs_drop, taken, check)
 
     keep_ev = expected
     swap = viable[0] if viable else None
@@ -571,6 +623,16 @@ def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
             plan["close_call"] = True
     if rec != "wait" and band_deadline and (deadline is None or band_deadline < deadline):
         deadline = band_deadline
+    if claims:
+        plan["waiver_claims"] = claims
+        plan["waiver_claims_note"] = (
+            "on waivers, so none of the options above: a claim has to be entered before it "
+            "processes, takes the roster spot then, and goes to a manager ahead of you in "
+            "the waiver order if he claims too")
+        top_claim = claims[0]
+        why += (f"; on waivers: {top_claim['player']} ({top_claim['projected_points']:.1f}) -- a "
+                f"claim processes {_fmt(parse_kickoff(top_claim['claim_processes_at']))}, "
+                f"before {poss} kickoff")
     plan.update({
         "recommendation": rec,
         # With "wait": when to look (his list is out), before the fallback locks.
@@ -787,9 +849,11 @@ FREE_AGENT_BUDGET_SECONDS = 20.0
 async def free_agent_options(league: dict, rosters: list[dict], db, season: int, week: int,
                              positions: list[str], now: datetime | None = None,
                              limit: int = FREE_AGENT_LIMIT) -> list[dict]:
-    """The best instant-add free agents at ``positions`` this week, in the
-    planner's shape (projected in the league's scoring; `waiver_rules`
-    decides whether an add is instant)."""
+    """The best unrostered players at ``positions`` this week, in the
+    planner's shape (projected in the league's scoring): the instant-add free
+    agents, and -- with a ``claim`` entry -- the players on waivers whose claim
+    lands before their kickoff (`waiver_rules` decides which is which). The
+    planner only moves the former; the latter it lists (`_claim_options`)."""
     from . import sleeper_tools, status_carryover
     from .player_pool import playing_options
     from .projections import project_players
@@ -836,7 +900,7 @@ async def free_agent_options(league: dict, rosters: list[dict], db, season: int,
             if pid not in dropped or when > dropped[pid]:
                 dropped[pid] = when
     by_key = {(i["name"], i["team"]): i for i in inputs}
-    out: dict[str, list[dict]] = {}
+    out: dict[tuple[str, str], list[dict]] = {}
     for p in (proj or {}).get("projections") or []:
         inp = by_key.get((p.get("player"), p.get("team")))
         row = from_projection(p, inp, games, now)
@@ -844,9 +908,16 @@ async def free_agent_options(league: dict, rosters: list[dict], db, season: int,
             league, kickoff=parse_kickoff(row["kickoff"]),
             previous_kickoff=parse_kickoff((previous.get(row["team"]) or {}).get("kickoff")),
             dropped_at=dropped.get(str(row["player_id"])), now=now)
-        if not timing.get("instant_add"):
+        if timing.get("instant_add"):
+            kind = "instant"
+        elif timing.get("in_time_for_kickoff") is True and timing.get("claim_processes_at"):
+            kind = "claim"
+            row["claim"] = {"processes_at": timing["claim_processes_at"],
+                            "processes_at_local": timing.get("claim_processes_at_local"),
+                            "reason": timing.get("reason")}
+        else:
             continue
-        out.setdefault(row["position"], []).append(row)
+        out.setdefault((kind, row["position"]), []).append(row)
     best = []
     for rows_ in out.values():
         rows_.sort(key=lambda r: -float(r["projected_points"] or 0.0))
@@ -867,20 +938,30 @@ def needed_positions(starters: list[dict]) -> list[str]:
     return sorted(p for p in wanted if p)
 
 
-def attach_news(starters: list[dict], db) -> list[dict]:
+def attach_news(starters: list[dict], db, week: int | None = None) -> list[dict]:
     """Starters with their availability news flags filled in where the row
     came without them (`analyze_lineup` rows carry none; `project_players`
     rows do): the same index the projections read (`news_signals.index_for`
-    over the injury blurbs and the stored news items)."""
+    over the injury blurbs and the stored news items).
+
+    ``week`` is the game week planned. For a later one than the current week
+    the game flags are left out, as the projections leave them out
+    (`news_signals.for_week`): a `project_players` row for week 17 comes
+    without "ruled out for Sunday's game" of week 16, and filling it back in
+    here put Mike Evans at P(plays) 0 for the week-17 final (Monday of week
+    16, 2026).
+    """
     from . import news_signals
     rows = list(db.get_all_current_injuries() or []) if hasattr(db, "get_all_current_injuries") else []
     index = news_signals.index_for(db, rows)
     if not index:
         return starters
+    current = news_signals.current_week(db) if week else None
     out = []
     for s in starters:
         if not s.get("news_flags") and (s.get("gameday_status") or "").lower() != "active":
-            flags = news_signals.signals_for(index, s.get("name"), s.get("team"))
+            flags = news_signals.for_week(
+                news_signals.signals_for(index, s.get("name"), s.get("team")), week, current)
             if flags:
                 s = {**s, "news_flags": flags}
         out.append(s)
@@ -898,8 +979,8 @@ async def build_block(starters: list[dict], bench: list[dict], *, league: dict |
     note = None
     if db is not None and any(not s.get("news_flags") for s in starters):
         try:
-            starters = await asyncio.to_thread(attach_news, starters, db)
-            bench = await asyncio.to_thread(attach_news, bench, db)
+            starters = await asyncio.to_thread(attach_news, starters, db, week)
+            bench = await asyncio.to_thread(attach_news, bench, db, week)
         except Exception as e:  # news is additive
             logger.debug(f"[late_risk] news flags unavailable: {e}")
     positions = needed_positions(starters)
