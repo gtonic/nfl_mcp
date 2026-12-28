@@ -347,16 +347,18 @@ def _cycle_scopes(week: int, weekday_et: int, news_due: bool = False) -> list[st
 
     Schedule (this week + the look-ahead), snaps (this week and the last) and
     injuries every cycle; practice reports every day but Sunday (US Eastern);
-    usage once there is a completed week, and then the accuracy grading (a
-    no-op unless a week has just become final or its stat corrections are
-    due: `projection_accuracy.weeks_to_grade`); player news when it is due
-    (`_news_due`). Athletes run on their own cadence.
+    usage (the last week and this week's finished games: a no-op before the
+    first game of the season is over); once there is a completed week the
+    accuracy grading (a no-op unless a week has just become final or its stat
+    corrections are due: `projection_accuracy.weeks_to_grade`); player news
+    when it is due (`_news_due`). Athletes run on their own cadence.
     """
     scopes = ["schedule", "snaps", "injuries"]
     if weekday_et != _NO_PRACTICE_WEEKDAY:
         scopes.append("practice")
+    scopes.append("usage")
     if week > 1:
-        scopes += ["usage", "accuracy"]
+        scopes.append("accuracy")
     if news_due:
         scopes.append("news")
     return scopes

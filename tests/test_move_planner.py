@@ -77,7 +77,8 @@ PLAYERS = {
 }
 
 
-def _ctx(roster_players=None, reserve=("ir1",), statuses=None, now=NOW, week=None, starters=None):
+def _ctx(roster_players=None, reserve=("ir1",), statuses=None, now=NOW, week=None, starters=None,
+         league=LEAGUE):
     statuses = statuses or {}
     info, ros = {}, {}
     for pid, (name, pos, team, rate, byes, status) in PLAYERS.items():
@@ -90,7 +91,7 @@ def _ctx(roster_players=None, reserve=("ir1",), statuses=None, now=NOW, week=Non
             "starters": list(starters or ["q2", "r1", "w1", "t1", "r2", "k1", "KC"]),
             "settings": {"waiver_position": 10}}
     other = {"roster_id": 2, "owner_id": "u2", "players": ["o1"], "reserve": [], "taxi": []}
-    return PlanContext(league=LEAGUE, roster=mine, rosters=[mine, other], info=info, ros=ros,
+    return PlanContext(league=league, roster=mine, rosters=[mine, other], info=info, ros=ros,
                        games=_games(), now=now, current_week=6, week=week, season=2026,
                        owners={"u2": "Rival"})
 
@@ -193,11 +194,21 @@ class TestLocksAndWaivers:
             "Drop KC after the week rolls over (~Wed 21 Oct 09:00)")
 
     def test_drop_at_waivers_of_an_unlocked_player_keeps_the_next_run(self):
+        # Without daily waivers the next run after Friday is the waiver day's.
         plan = simulate(_ctx(), _moves({"action": "drop", "player": "Romeo Doubs",
                                         "when": "waivers"}))
         step = _step(plan, 1)
-        assert step["valid"] is True and step["week"] == 6
+        assert step["valid"] is True and step["week"] == 7
+        assert step["effective_at_local"].startswith("2026-10-21T09:00")
         assert "rolls over" not in plan["checklist"][0]["do"]
+        # Daily waivers, Wednesday to Saturday: Saturday's run, still week 6.
+        daily = {**LEAGUE, "settings": {**LEAGUE["settings"], "daily_waivers": 1,
+                                        "daily_waivers_days": 1372}}
+        plan = simulate(_ctx(league=daily), _moves({"action": "drop", "player": "Romeo Doubs",
+                                                    "when": "waivers"}))
+        step = _step(plan, 1)
+        assert step["valid"] is True and step["week"] == 6
+        assert step["effective_at_local"].startswith("2026-10-17T09:00")
 
     def test_claim_after_a_lock_is_in_time_for_next_weeks_kickoff(self):
         # Price's week-6 game locked him until Wednesday's run; the claim lands

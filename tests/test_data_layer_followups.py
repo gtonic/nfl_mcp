@@ -172,8 +172,8 @@ class TestPrefetchSharesRefresh:
     def test_cycle_scopes_keep_the_cadence(self):
         assert server._cycle_scopes(5, 2) == ["schedule", "snaps", "injuries", "practice", "usage",
                                              "accuracy"]
-        # No practice reports on Sunday (ET); no completed week before week 2.
-        assert server._cycle_scopes(1, 6) == ["schedule", "snaps", "injuries"]
+        # No practice reports on Sunday (ET); nothing to grade before week 2.
+        assert server._cycle_scopes(1, 6) == ["schedule", "snaps", "injuries", "usage"]
 
     @pytest.mark.asyncio
     async def test_the_loop_runs_the_refresh_scopes(self, monkeypatch):
@@ -231,6 +231,56 @@ class TestPrefetchSharesRefresh:
         out = await data_refresh._refresh_usage(db, 2026, 5)
         assert fetched == [(2026, 4, True)] and out["written"] == 1
         assert (await data_refresh._refresh_usage(db, 2026, 1))["weeks"] == []
+
+    @pytest.mark.asyncio
+    async def test_usage_scope_takes_this_weeks_finished_games(self, db, monkeypatch):
+        """Monday of week 16 2026, setting the week-17 lineup: start/sit read
+        week 15 as the latest usage, because week 16 was only stored once the
+        week had turned over. The games that are over are stored now; a game
+        in progress (Sleeper fills its stats live) and a player without a
+        known team wait."""
+        from nfl_mcp import lineup_tools
+        now = datetime.now(UTC)
+        ago = lambda h: (now - timedelta(hours=h)).isoformat()  # noqa: E731
+        db.upsert_schedule_games([
+            {"season": 2026, "week": 16, "team": "NE", "opponent": "BAL", "is_home": 0,
+             "kickoff": ago(24)},
+            {"season": 2026, "week": 16, "team": "BAL", "opponent": "NE", "is_home": 1,
+             "kickoff": ago(24)},
+            {"season": 2026, "week": 16, "team": "DET", "opponent": "NYG", "is_home": 1,
+             "kickoff": ago(1)},
+            {"season": 2026, "week": 16, "team": "NYG", "opponent": "DET", "is_home": 0,
+             "kickoff": ago(1)},
+        ])
+        db.upsert_athletes({"10": {"full_name": "Stefon Diggs", "team": "NE", "position": "WR"},
+                            "11": {"full_name": "Jahmyr Gibbs", "team": "DET", "position": "RB"}})
+        fetched = []
+
+        async def _fetch(season, week, force=False):
+            fetched.append(week)
+            return [{"player_id": pid, "season": season, "week": week, "targets": 1, "touches": 1}
+                    for pid in ("10", "11", "unknown")]
+        monkeypatch.setattr("nfl_mcp.sleeper_tools._fetch_weekly_usage_stats", _fetch)
+        lineup_tools._team_targets_cache[(id(db), 2026, 16)] = {"BAL": 30.0}
+        out = await data_refresh._refresh_usage(db, 2026, 16)
+        assert fetched == [15, 16] and out["weeks"] == [15, 16]
+        assert {r["player_id"] for r in db.get_usage_for_week(2026, 15)} == {"10", "11", "unknown"}
+        assert {r["player_id"] for r in db.get_usage_for_week(2026, 16)} == {"10"}
+        # The cached team totals of a week that just gained games are dropped.
+        assert (id(db), 2026, 16) not in lineup_tools._team_targets_cache
+
+    @pytest.mark.asyncio
+    async def test_usage_scope_leaves_an_unplayed_week_alone(self, db, monkeypatch):
+        kickoff = (datetime.now(UTC) + timedelta(days=2)).isoformat()
+        db.upsert_schedule_games([{"season": 2026, "week": 1, "team": "NE", "opponent": "BAL",
+                                   "is_home": 0, "kickoff": kickoff}])
+        fetched = []
+
+        async def _fetch(season, week, force=False):
+            fetched.append(week)
+            return []
+        monkeypatch.setattr("nfl_mcp.sleeper_tools._fetch_weekly_usage_stats", _fetch)
+        assert (await data_refresh._refresh_usage(db, 2026, 1))["weeks"] == [] and fetched == []
 
 
 # 3 ---------------------------------------------------------------------------

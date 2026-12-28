@@ -6,6 +6,7 @@ MCP tool wrappers (validation + delegation); registered by
 from __future__ import annotations
 
 from .. import (
+    league_views,
     playoff_tools,
     sleeper_tools,
 )
@@ -32,13 +33,32 @@ async def get_league(league_id: str) -> dict:
 
 
 @timing_decorator("get_rosters", tool_type="sleeper")
-async def get_rosters(league_id: str) -> dict:
-    """Get league rosters with input validation."""
+async def get_rosters(league_id: str, roster_id: int | None = None,
+                      detail: str = "compact") -> dict:
+    """Get the league's rosters: who is on which team.
+
+    Parameters:
+        league_id (str, required): Sleeper league id.
+        roster_id (int, optional): only this roster.
+        detail (str, default "compact"): "compact" or "full".
+    Returns: {rosters: [...], count, detail, success, error?}. Compact, each
+        roster is {roster_id, owner_id, settings (record, points,
+        waiver_position), starters, bench, reserve, taxi}, every player as
+        {player_id, name, position, team}; starters are in slot order and an
+        empty slot is {player_id: "0", empty_slot: true}. "full" returns
+        Sleeper's raw roster plus `players_enriched` / `starters_enriched`
+        (practice week, usage, matchup per player): about 25,000 characters a
+        roster, so pass `roster_id` with it.
+    """
     try:
         league_id = validate_string_input(league_id, 'league_id', max_length=20, required=True)
-        return await sleeper_tools.get_rosters(league_id)
+        if roster_id is not None:
+            roster_id = validate_numeric_input(roster_id, min_val=1, max_val=32, required=False)
+        detail = league_views.normalize_detail(detail)
+        result = await sleeper_tools.get_rosters(league_id)
+        return league_views.shape_rosters(result, _context.get_db(), roster_id, detail)
     except ValueError as e:
-        return {"rosters": [], "count": 0, "success": False, "error": f"Invalid league_id: {e!s}"}
+        return {"rosters": [], "count": 0, "success": False, "error": f"Invalid input: {e!s}"}
 
 
 @timing_decorator("get_league_users", tool_type="sleeper")
@@ -52,12 +72,36 @@ async def get_league_users(league_id: str) -> dict:
 
 
 @timing_decorator("get_matchups", tool_type="sleeper")
-async def get_matchups(league_id: str, week: int) -> dict:
-    """Get league matchups with input validation."""
+async def get_matchups(league_id: str, week: int, roster_id: int | None = None,
+                       detail: str = "compact") -> dict:
+    """Get a week's matchups: each roster's lineup and points.
+
+    Two entries with the same `matchup_id` play each other; in the playoffs a
+    roster without a game has `matchup_id` null. For a week still to come the
+    lineup is the one already set for it, which can differ from the roster's
+    current starters.
+
+    Parameters:
+        league_id (str, required): Sleeper league id.
+        week (int, required): NFL week.
+        roster_id (int, optional): only this roster's matchup: its side
+            first, then its opponent's.
+        detail (str, default "compact"): "compact" or "full".
+    Returns: {matchups: [...], week, count, detail, success, error?}. Compact,
+        each entry is {roster_id, matchup_id, points, starters, bench}, every
+        player as {player_id, name, position, team, points}; starters are in
+        slot order. "full" returns Sleeper's raw entry plus `players_enriched`
+        / `starters_enriched` (practice week, usage, matchup per player):
+        about 20,000 characters an entry, so pass `roster_id` with it.
+    """
     try:
         league_id = validate_string_input(league_id, 'league_id', max_length=20, required=True)
         week = validate_numeric_input(week, min_val=LIMITS["week_min"], max_val=LIMITS["week_max"], required=True)
-        return await sleeper_tools.get_matchups(league_id, week)
+        if roster_id is not None:
+            roster_id = validate_numeric_input(roster_id, min_val=1, max_val=32, required=False)
+        detail = league_views.normalize_detail(detail)
+        result = await sleeper_tools.get_matchups(league_id, week)
+        return league_views.shape_matchups(result, _context.get_db(), roster_id, detail)
     except ValueError as e:
         return {"matchups": [], "week": week, "count": 0, "success": False, "error": f"Invalid input: {e!s}"}
 

@@ -186,7 +186,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   IR / bye starter left in last week's lineup (at most two), clamped −1..+0.5;
   `manager_activity` on each team profile.
 
+### Changed
+
+- **`get_rosters` and `get_matchups` return a compact view by default.** Each
+  player is `{player_id, name, position, team}` (matchups: plus `points`),
+  starters come in slot order, and a defense has its name and team. A whole
+  league is now 16,000 to 21,000 characters; the previous 300,000 to 370,000
+  were more than an MCP client takes in one result. The new `roster_id`
+  parameter narrows the answer to one roster, or to one matchup including the
+  opponent's side, and `detail="full"` returns the previous shape with the
+  per-player enrichment. Internal callers are unchanged.
+- **`late_game_risk.at_risk[].waiver_claims`** lists players on waivers who
+  would beat every bench player and every instant add for the slot and whose
+  claim processes before both kickoffs, each with `claim_processes_at` and
+  `unlocked_at_his_inactives`. Early
+  in the week nearly every unrostered player is locked on waivers, so the plan
+  used to name no free agent at all. The summary names the best of them. The
+  keep / swap / wait recommendation does not count on them, because a claim
+  cannot wait for the inactives and can go to a manager ahead in the waiver
+  order.
+
 ### Fixed
+
+- **Week 17 review: stale availability news, usage, waiver timing.**
+  - An availability flag from the news ends with the game it was written for.
+    `news_signals.played_games` reads from the schedule when each team last
+    finished a game. A "ruled out", "expected to play", "unlikely to play" or
+    "game-time decision" reported before that is dropped unless the note names
+    a later week. Such a flag used to stay in place until the weekly rollover
+    on Tuesday morning. On the Monday of week 16 Mike Evans, who had been
+    ruled out on Friday for Sunday's game, was still at P(plays) 0 for the
+    week-17 final, and the briefing said to swap him out.
+  - `late_risk.attach_news` takes the week being planned and leaves the game
+    flags out for a later week, as the projections do
+    (`news_signals.for_week`). It used to fill them back in for every row that
+    came without flags.
+  - Usage stats (`refresh_data` scope `usage`, also in the prefetch) are now
+    stored for the current week as soon as a team's game is over. They used to
+    be stored once the week had turned over, so a look at next week on Sunday
+    night or Monday read usage that was a week old, and Stefon Diggs was
+    "trending up" after a one-target game. Rows from a game still in progress
+    and rows of players without a known team are left for a later run. The
+    cached team target totals are dropped after a write.
+  - Waiver timing now follows the moves both leagues processed this season
+    (`waiver_rules`). A dropped player clears `waiver_clear_days` days less an
+    hour after the drop (47 h in 11 of 11 cases, 23 h with one clear day). The
+    old rule, midnight Pacific on a calendar day, was up to 23 hours early.
+    Under daily waivers every add on the day before a run is a claim that
+    processes in that run, and the daily league accordingly made no free-agent
+    add from Tuesday to Friday all season. `waiver_status` reports such a
+    player as on waivers, with `claim_processes_at` the next run and
+    `clears_at` the last run of the week, after which adds are instant again.
+    `next_run` knows the run days (`daily_waivers_days`); without daily
+    waivers the next run is the one on the waiver day. `get_handcuff_map`
+    reports `claim_processes_at_local` next to `clears_at_local`.
+  - `priority_strategy` no longer tells a manager whose claim costs no places
+    in the waiver order to wait for free agency when the player is of low
+    worth.
 
 - **Week 16 review: lineup decisions.**
   - The late-game planner no longer overprices waiting. The fallback's share

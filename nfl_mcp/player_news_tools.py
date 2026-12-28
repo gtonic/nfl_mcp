@@ -162,7 +162,8 @@ async def get_player_news(players: list[str] | None = None, days: int = DEFAULT_
     injuries = [r for r in (await asyncio.to_thread(db.get_all_current_injuries) or [])
                 if normalize_team(r.get("team_id")) in set(teams)]
     index = news_signals.build_index(injuries, now, news=news_signals.news_rows(stored),
-                                     week=news_signals.current_week(db, now))
+                                     week=news_signals.current_week(db, now),
+                                     played=news_signals.played_games(db, now))
     names_by_team: dict[str, dict] = {}
     for r in [*stored, *injuries]:
         team = normalize_team(r.get("team") or r.get("team_id")) or ""

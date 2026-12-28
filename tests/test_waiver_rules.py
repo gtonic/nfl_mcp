@@ -58,8 +58,9 @@ class TestRefusesTheVerdict:
 
     def test_daily_note_does_not_promise_instant(self):
         note = waiver_rules(VLBG)["note"]
-        assert "may still be a claim" in note
-        assert "1372" in note   # the undecoded bitmask is named, not hidden
+        assert "every add is a claim" in note and "not instantly" in note
+        assert "Wednesday, Thursday, Friday, Saturday" in note
+        assert "1372" in note   # the bitmask is named, not hidden
 
     def test_how_to_confirm_names_the_app_and_the_api_gap(self):
         for league in (VLBG, ROPEWAY):
