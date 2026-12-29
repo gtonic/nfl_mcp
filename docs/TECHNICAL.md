@@ -455,8 +455,11 @@ model_projection = regressed_rate(opportunity, rank_bucket, games)   # k = 2
   `limited_snaps`, `week_to_week`, `designated_to_return` (IR / PUP / NFI
   window opened or activated only), `practice_progress` (back at practice),
   `expected_to_play`, `unlikely_to_play`, `ruled_out`,
-  `inactive_healthy_scratch` (reported only) — each with the
-  snippet, date, source, url and a recency weight (half-life 4 days,
+  `inactive_healthy_scratch` (reported only), and from a game in progress
+  `returned_to_game` / `left_game` (no multiplier of their own: a return
+  note from the team's last game clears the "Questionable" Sleeper set
+  while he was questionable to return, see `injury_match.resolve_injury`) —
+  each with the snippet, date, source, url and a recency weight (half-life 4 days,
   ignored after 10). One flag per player whatever the number of items; of
   the availability flags only those since the week rolled over (Tuesday)
   and only the newest one count (practice progress and healthy scratches
@@ -482,6 +485,19 @@ model_projection = regressed_rate(opportunity, rank_bucket, games)   # k = 2
   `get_waiver_targets` ranks by `rank_score = upgrade + 0.75 × score` (the
   verdict still rests on points) and drop candidates' keep score moves 0.08
   per unit, so a shrinking role surfaces as a drop.
+- **Claims in the late-game plan** (`late_risk._weigh_claims`): a player on
+  waivers whose claim lands before both kickoffs is priced as part of the
+  plan for a starter with an availability question. If he is still
+  unlocked when the starter's inactives come out, he is the fallback
+  (`wait_points` with his projection). If he locks before them, he has to
+  start outright and counts only when that beats keeping the starter by the
+  swap margin. `gain` is what the claim adds to the recommendation without
+  it. At `CLAIM_MARGIN` (0.5 points) or more the claim is the plan's first
+  step and the recommendation is what remains if it loses.
+  `get_waiver_targets` asks the same planner with the pool it has projected
+  and lists those claims with the verdict `cover` (ranked by `upgrade +
+  gain`; worth "medium" at a gain of 0.5 or more and "high" at 3.0 or more
+  in `waiver_rules.horizon_worth`).
 
 ## Eval suite (`evals/`)
 

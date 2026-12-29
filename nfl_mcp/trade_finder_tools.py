@@ -78,7 +78,7 @@ def _projection_input(
               "opponent": opponent, "player_id": row.get("id")}
     # Injury-aware, so both lineup totals are the ones that will actually take
     # the field — a partner "gaining" an Out receiver gains nothing this week.
-    injury = injury_for_row(row, injury_index or {})
+    injury = injury_for_row(row, injury_index if injury_index is not None else {})
     if injury:
         player["injury"] = {"status": injury["status"]}
     return player

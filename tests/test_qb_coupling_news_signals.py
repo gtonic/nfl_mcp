@@ -54,10 +54,17 @@ class TestClassify:
         "Love (ankle) practiced on a limited basis Wednesday.",   # practice, not snaps
         "Smith isn't expected to start Sunday.",                  # negated lead role
         "Jones won't be benched despite the fumble.",             # negated benching
-        "Humphrey (calf) has been ruled out for the rest of Sunday's game.",  # in-game
     ])
     def test_non_signals(self, text):
         assert _flags(text) == {}
+
+    def test_a_ruling_for_the_rest_of_a_game_is_not_one_for_the_next(self):
+        # In-game: he left it for good (`left_game`), which says nothing about
+        # the next game and prices nothing -- never `ruled_out`.
+        flags = _flags("Humphrey (calf) has been ruled out for the rest of Sunday's game.")
+        assert set(flags) == {"left_game"}
+        assert news_signals.EFFECTS["left_game"] == news_signals.EFFECTS["returned_to_game"]
+        assert news_signals.EFFECTS["left_game"]["model_mult"] == 1.0
 
     def test_a_teammates_blurb_is_attributed_to_the_player_it_names(self):
         names = {"bagent": "tyson bagent", "johnson": "x johnson"}

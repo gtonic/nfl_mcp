@@ -296,7 +296,8 @@ class TestWaiverClaims:
     """Monday of week 16 2026, planning the week-17 final around Mike Evans
     (Q): the fallback was Keenan Allen, same game, on waivers until
     Wednesday's run. The planner moves bench players and instant adds only,
-    so the plan named no free agent at all."""
+    so the plan named no free agent at all -- and, once it listed claims, did
+    not say what one was worth against keeping, swapping or waiting."""
     WED_RUN = datetime(2026, 10, 14, 7, 0, tzinfo=UTC)
 
     def _claim(self, name="Keenan Allen", pts=8.4, kick=MNF, lands=None, pos="WR"):
@@ -310,34 +311,117 @@ class TestWaiverClaims:
         return lr.plan_contingencies([evans(), flex()], bench, fa, now=now or NOW - timedelta(days=4),
                                      **kw)["at_risk"][0]
 
-    def test_a_claim_that_lands_in_time_is_listed_not_weighed(self):
+    def test_a_claim_that_lands_in_time_is_weighed_as_the_fallback(self):
         plan = self._plan([self._claim()], open_spots=0)
         assert [c["player"] for c in plan["waiver_claims"]] == ["Keenan Allen"]
         row = plan["waiver_claims"][0]
         assert row["claim_processes_at"] == "2026-10-14T07:00:00Z" and row["needs_drop"] is True
         assert row["on_waivers_because"].startswith("locked on waivers")
-        # Same game as Evans: still movable when his inactives are out.
-        assert row["unlocked_at_his_inactives"] is True
-        # Not a replacement the planner moves: the options are as without him.
+        # Same game as Evans: still movable when his inactives are out, so he
+        # is what "wait" would fall back on. Evans: 7.9 expected, 12.0 if
+        # active, so he sits in 34% of the weeks: 7.9 + 0.34 * 8.4.
+        assert row["unlocked_at_his_inactives"] is True and row["role"] == "fallback"
+        assert row["expected_points"] == lr.wait_points(7.9, 12.0, 0.56, 8.4) == 10.8
+        assert row["gain"] == 2.9 and row["drop"] == "Bench WR"
+        # Not a replacement the planner moves: keep / swap / wait are as without him.
         assert all(r["player"] != "Keenan Allen" for r in plan["replacements"])
         without = self._plan([], open_spots=0)
-        assert plan["options"] == without["options"]
-        assert plan["recommendation"] == without["recommendation"]
-        assert plan["summary"].startswith(without["summary"])
-        assert "on waivers: Keenan Allen (8.4) -- a claim processes Wed 14.10. 09:00, before Mike Evans' kickoff" in plan["summary"]
+        assert without["options"]["claim"] is None and "claim" not in without
+        assert {k: v for k, v in plan["options"].items() if k != "claim"} \
+            == {k: v for k, v in without["options"].items() if k != "claim"}
+        assert plan["recommendation"] == without["recommendation"] == "keep"
         assert "ahead of you in the waiver order" in plan["waiver_claims_note"]
 
-    def test_only_claims_that_beat_the_movable_options_and_fit_the_slot(self):
+    def test_a_claim_worth_making_is_the_first_step(self):
+        plan = self._plan([self._claim()], open_spots=0)
+        without = self._plan([], open_spots=0)
+        assert plan["options"]["claim"] == {
+            "player": "Keenan Allen", "player_id": "keenan_allen", "role": "fallback",
+            "expected_points": 10.8, "gain": 2.9, "enter_by": "2026-10-14T07:00:00Z",
+            "enter_by_local": "2026-10-14T09:00:00+02:00", "drop": "Bench WR", "drop_id": "bench_wr"}
+        # It can lose: the recommendation stays what to do without it.
+        assert plan["claim"]["otherwise"] == "keep"
+        assert plan["claim"]["summary"] == (
+            "claim Keenan Allen (8.4) before Wed 14.10. 09:00, dropping Bench WR: if it goes "
+            "through, he is the fallback at Mike Evans' inactives (~Tue 20.10. 00:45; he locks "
+            "Tue 20.10. 02:15) -- 10.8 expected vs 7.9 without")
+        assert plan["summary"] == f"{plan['claim']['summary']}; if it does not: {without['summary']}"
+        # Entering the claim is the first deadline.
+        assert without["decision_deadline"] == iso(LATE)
+        assert plan["decision_deadline"] == "2026-10-14T07:00:00Z"
+
+    def test_the_gain_is_over_the_recommendation_without_the_claim(self):
+        # A later bench player makes "wait" the recommendation (7.9 + 0.34 * 6.0 = 9.9):
+        # the claim is worth what he adds as the better fallback.
+        bench = [player("Late WR", "WR", MNF, 6.0)]
+        plan = self._plan([self._claim()], bench=bench)
+        assert plan["recommendation"] == "wait" and plan["options"]["wait"]["expected_points"] == 9.9
+        assert plan["waiver_claims"][0]["gain"] == 0.9 and plan["claim"]["otherwise"] == "wait"
+        assert "10.8 expected vs 9.9 without; if it does not: wait for" in plan["summary"]
+        # Below the bar he is named, and the plan stays the plan.
+        small = self._plan([self._claim("Barely", 6.9)], bench=bench)
+        assert small["waiver_claims"][0]["gain"] == 0.4 < lr.CLAIM_MARGIN
+        assert small["options"]["claim"] is None and "claim" not in small
+        assert small["summary"].startswith("wait for") and small["summary"].endswith(
+            "; on waivers: Barely (6.9) -- a claim processes Wed 14.10. 09:00, before Mike Evans' kickoff")
+        assert small["decision_deadline"] == iso(MNF) and plan["decision_deadline"] == iso(self.WED_RUN)
+        # An instant add that is the plan is what the claim has to beat.
+        swap = self._plan([player("FA WR", "WR", LATE, 11.0), self._claim("Claim WR", 12.0)],
+                          open_spots=1)
+        assert swap["recommendation"] == "swap_now" and swap["waiver_claims"][0]["gain"] == 1.0
+
+    def test_a_claim_that_locks_before_his_inactives_has_to_start_outright(self):
+        early = self._plan([self._claim("Early", 9.0, kick=EARLY)])
+        row = early["waiver_claims"][0]
+        assert row["unlocked_at_his_inactives"] is False and row["role"] == "starter"
+        assert row["expected_points"] == 9.0 and row["gain"] == 1.1
+        assert "if it goes through, start him over Mike Evans -- 9.0 expected vs 7.9 without" \
+            in early["summary"]
+        # Within the swap margin of keeping him: listed, no step.
+        close = self._plan([self._claim("Early", 6.5, kick=EARLY)])
+        assert "gain" not in close["waiver_claims"][0] and close["options"]["claim"] is None
+        # Better than the starter even if he plays: started outright, not a fallback.
+        star = self._plan([self._claim("Star", 13.0)])["waiver_claims"][0]
+        assert star["role"] == "starter" and star["expected_points"] == 13.0
+
+    def test_only_claims_that_help_and_fit_the_slot(self):
         fa = [self._claim("Worse", 5.0), self._claim("A Back", 12.0, pos="RB"),
-              self._claim("Better", 9.0), self._claim("Best", 9.5)]
+              self._claim("Better", 9.0), self._claim("Best", 9.5),
+              self._claim("Early Worse", 5.5, kick=EARLY)]
+        # No fallback on the bench: any claim still unlocked at his inactives is one.
         plan = self._plan(fa)
+        assert [c["player"] for c in plan["waiver_claims"]] == ["Best", "Better", "Worse"]
+        assert plan["options"]["claim"]["player"] == "Best"
+        # With one, a claim has to beat it; a claim that locks first has to beat every option.
+        plan = self._plan(fa, bench=[player("Late WR", "WR", MNF, 6.0)])
         assert [c["player"] for c in plan["waiver_claims"]] == ["Best", "Better"]
-        early = self._plan([self._claim("Early", 9.0, kick=EARLY)])["waiver_claims"][0]
-        assert early["unlocked_at_his_inactives"] is False
+
+    def test_a_claim_nobody_can_be_dropped_for_is_no_step(self):
+        plan = self._plan([self._claim("Solo", 5.0)], bench=[], open_spots=0)
+        row = plan["waiver_claims"][0]
+        assert row["drop"] is None and "gain" not in row
+        assert plan["options"]["claim"] is None and "claim" not in plan
+        assert plan["summary"].endswith("but the bench has nobody to drop for him")
+
+    def test_two_starters_do_not_count_on_the_same_claim(self):
+        olave = player("Chris Olave", "WR", MNF, 8.0, slot="FLEX", status="Questionable",
+                       practice="DNP", pattern="DNP-DNP")
+        plans = lr.plan_contingencies(
+            [evans(), olave], [player("Bench WR", "WR", LATE, 6.0)],
+            [self._claim(), self._claim("Second", 8.0)], now=NOW - timedelta(days=4))["at_risk"]
+        assert {p["player"]: p["claim"]["player"] for p in plans} \
+            == {"Mike Evans": "Keenan Allen", "Chris Olave": "Second"}
+
+    def test_a_published_inactive_is_past_claiming(self):
+        out = evans(gameday_status="inactive")
+        plan = lr.plan_contingencies([out, flex()], [player("Late WR", "WR", MNF, 6.0)],
+                                     [self._claim()], now=NOW - timedelta(days=4))["at_risk"][0]
+        assert "waiver_claims" not in plan and plan["options"]["claim"] is None
 
     def test_a_claim_landing_after_his_kickoff_is_no_use(self):
         plan = self._plan([self._claim(lands=MNF + timedelta(hours=7))])
         assert "waiver_claims" not in plan and "on waivers" not in plan["summary"]
+        assert plan["options"]["claim"] is None
 
     def test_instant_free_agents_stay_in_the_options(self):
         plan = self._plan([player("FA WR", "WR", LATE, 11.0), self._claim("Claim WR", 12.0)],

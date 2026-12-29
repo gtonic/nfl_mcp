@@ -410,6 +410,10 @@ async def get_waiver_targets(
     league's scoring, then compared against the weakest player who currently
     starts for you at that position. Use this instead of get_trending_players,
     which reports league-agnostic add counts and includes players already taken.
+    A starter of yours with an availability question adds a second kind of
+    target: the free agent who takes his slot if he is ruled out (verdict
+    cover, with `covers`), priced by the same plan as `late_game_risk` in
+    get_weekly_briefing.
 
     Parameters:
         league_id: Sleeper league id
@@ -423,7 +427,10 @@ async def get_waiver_targets(
     Returns: {
         targets [{name, position, team, opponent, projected_points, floor,
                   ceiling, replacement_level, upgrade_points, trending_adds,
-                  verdict, kickoff, kickoff_local, locked, waiver_timing,
+                  verdict (upgrade | cover | speculative), covers {player
+                  (your starter), play_probability, role (fallback |
+                  starter), expected_points, gain, enter_by_local} when he
+                  is cover, kickoff, kickoff_local, locked, waiver_timing,
                   waiver_strategy {recommendation: claim_now|add_now|wait|
                   dont_bother, reason, waiver_position, teams_ahead, wait_days},
                   role_security {score -2..2, label rising|secure|neutral|

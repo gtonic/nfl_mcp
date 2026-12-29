@@ -42,7 +42,9 @@ def load(path: Path | str = FIXTURE) -> list[dict]:
 # ``designated`` (2026-12-14): 20 hits on this set, all a reported game
 # designation ("is listed as questionable for Sunday's game") about the player it
 # is attributed to, hand-checked.
-UNSCORED_FLAGS = {"designated"}
+# ``returned_to_game`` / ``left_game`` (2026-12-29): in-game notes; 150 and
+# about 320 hits on the season's stored items, samples hand-checked.
+UNSCORED_FLAGS = {"designated", "returned_to_game", "left_game"}
 
 
 def predict(entry: dict, classify=None) -> set[tuple[str, str]]:

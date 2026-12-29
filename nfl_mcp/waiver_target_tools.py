@@ -46,6 +46,8 @@ from .teamless import REASON, as_drop, teamless_rostered
 from .teams import normalize_team
 from .trade_analyzer_tools import league_format_from_settings
 from .waiver_rules import (
+    COVER_MEDIUM_GAIN,
+    WEEK_HIGH_GAIN,
     horizon_worth,
     latest_drops,
     priority_strategy,
@@ -69,10 +71,12 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _claim_worth(verdict: str, upgrade: float) -> str:
+def _claim_worth(verdict: str, upgrade: float, cover_gain: float | None = None) -> str:
     """How much a target is worth to you, in `priority_strategy`'s terms."""
     if verdict == "upgrade":
         return "high" if upgrade >= _HIGH_WORTH_UPGRADE else "medium"
+    if verdict == "cover":
+        return "high" if (cover_gain or 0.0) >= WEEK_HIGH_GAIN else "medium"
     return "low"
 
 
@@ -272,7 +276,9 @@ def _outvalues(target: dict, drop: dict, players: list[dict] | None = None,
     if _short_horizon(weeks_left) and players is not None and slots:
         net = _lineup_net(target, drop, players, slots)
         if net is not None:
-            return net > 0
+            # Cover for a starter who may sit is worth its expected points in
+            # the weeks he does, which a lineup of projected starters leaves out.
+            return net + float((target.get("covers") or {}).get("gain") or 0.0) > 0
     if cross and _value_of(target) > 0 and _value_of(drop) > 0:
         # Raw ROS points do not compare across positions: a backup QB's 135
         # in a one-QB league "beat" a 55-point RB the lineup actually uses.
@@ -528,7 +534,7 @@ def _to_projection_input(
     # Same sources as the briefing, worst case wins. Without it every player
     # projected at full health: an Out free agent could rank as an upgrade and
     # an Out starter of yours set the bar a claim had to clear.
-    injury = injury_for_row(row, injury_index or {})
+    injury = injury_for_row(row, injury_index if injury_index is not None else {})
     if injury:
         player["injury"] = {"status": injury["status"]}
     return player
@@ -547,6 +553,68 @@ def _replaces(players: list[dict], slots: dict[str, int], target: dict) -> dict 
     after = ids(starting_lineup([*players, target], slots))
     gone = [p for p in starting_lineup(players, slots) if str(p.get("player_id")) not in after]
     return {k: gone[0].get(k) for k in _REPLACES_FIELDS} if gone else None
+
+
+async def _cover_claims(mine_scored: list[dict], open_mine: list[dict], open_slots: dict[str, int],
+                        my_proj: dict | None, my_inputs: list[dict], pool_proj: dict | None,
+                        pool_inputs: list[dict], games: dict, previous_games: dict,
+                        last_dropped: dict, *, league: dict, rosters: list[dict], mine: dict, db,
+                        season: int, week: int, now: datetime) -> dict[str, dict]:
+    """Free agents worth claiming as cover for a starter who may sit, by
+    player id: ``{player (the starter), slot, play_probability, role,
+    expected_points, gain, enter_by_local}``.
+
+    The lineup gain asks who beats a starter. A starter with an availability
+    question raises a second one: who takes his slot if he is ruled out. Week
+    17 2026, Mike Evans (Q) in the final: the briefing's plan led with a claim
+    on Harrison Wallace III as his fallback, and this list did not carry
+    Wallace at all, because he beat nobody who was starting. The same planner
+    (`late_risk`) is asked here, with the pool this tool has projected, so
+    both name the same claims: every one it prices at `COVER_MEDIUM_GAIN`
+    expected points or more over the plan without it.
+    """
+    from . import late_risk
+    from .lineup_slots import expand_slots
+    from .win_probability import mean_optimal_lineup
+
+    proj_rows = {(p.get("player"), p.get("team")): p for p in (my_proj or {}).get("projections") or []}
+    inputs = {(i.get("name"), i.get("team")): i for i in my_inputs}
+
+    def shaped(p: dict, slot: str | None = None) -> dict:
+        key = (p.get("name"), p.get("team"))
+        row = late_risk.from_projection(proj_rows.get(key) or {**p, "player": p.get("name")},
+                                        inputs.get(key), games, now, slot)
+        return {**row, "value": p.get("value")}
+
+    slot_list = expand_slots(open_slots)
+    seated = mean_optimal_lineup(open_mine, slot_list)
+    starters = [shaped(p, slot) for slot, p in zip(slot_list, seated, strict=True) if p]
+    started = {id(p) for p in seated if p}
+    bench = [shaped(p) for p in mine_scored if id(p) not in started and not p.get("locked")]
+    if not late_risk.needed_positions(starters):
+        return {}
+    free_agents = late_risk.free_agent_rows(
+        (pool_proj or {}).get("projections") or [], pool_inputs, games, previous_games,
+        last_dropped, league, now)
+    block = await late_risk.build_block(
+        starters, bench, league=league, rosters=rosters, mine=mine, db=db, season=season,
+        week=week, now=now, free_agents=free_agents)
+    cover: dict[str, dict] = {}
+    for plan in block.get("at_risk") or []:
+        for row in plan.get("waiver_claims") or []:
+            pid = str(row.get("player_id"))
+            gain = row.get("gain")
+            if gain is None or gain < COVER_MEDIUM_GAIN or cover.get(pid, {}).get("gain", 0.0) >= gain:
+                continue
+            cover[pid] = {
+                "player": plan["player"], "slot": plan.get("slot"),
+                "play_probability": plan.get("play_probability"),
+                # fallback: he takes the slot if the inactives rule the starter
+                # out; starter: he locks before that and would start outright.
+                "role": row["role"], "expected_points": row["expected_points"], "gain": gain,
+                "enter_by_local": row.get("claim_processes_at_local"),
+            }
+    return cover
 
 
 def _handcuffs(trending: list[dict], db, mine: dict, mine_scored: list[dict],
@@ -890,9 +958,33 @@ async def get_waiver_targets(
             "rank_score": round(upgrade + _ROLE_SECURITY_POINTS * _security(candidate), 2),
         })
 
+    # Cover for a starter who may sit: no lineup gain while he is in it, and
+    # the fallback the week's plan counts on if he is ruled out.
+    try:
+        covering = await _cover_claims(
+            mine_scored, open_mine, open_slots, my_proj, my_inputs, pool_proj, pool_inputs,
+            games, previous_games, last_dropped, league=league, rosters=rosters, mine=mine,
+            db=db, season=season, week=week, now=now)
+    except Exception as e:  # additive
+        logger.warning(f"cover claims unavailable for waiver targets: {e}")
+        covering = {}
+    for t in targets:
+        cover = covering.get(str(t.get("player_id")))
+        if not cover or t["verdict"] in ("too_late", "no_signal"):
+            continue
+        t["covers"] = cover
+        if t["verdict"] == "upgrade":
+            t["rank_score"] = round(t["rank_score"] + cover["gain"], 2)
+        else:
+            # Ordered by the gain alone, as the plan orders them: the role
+            # nudge put a second-best cover ahead of the claim the briefing's
+            # plan leads with. `role_security` stays on the row.
+            t["verdict"] = "cover"
+            t["rank_score"] = round(t["upgrade_points"] + cover["gain"], 2)
+
     targets.sort(key=lambda t: (t["rank_score"], t["upgrade_points"], t["trending_adds"]),
                  reverse=True)
-    top = [t for t in targets if t["verdict"] in ("upgrade", "speculative")][:limit]
+    top = [t for t in targets if t["verdict"] in ("upgrade", "cover", "speculative")][:limit]
     # Would-be upgrades that cannot make it into this week's lineup, so their
     # absence from `targets` is explained rather than silent.
     too_late = [
@@ -940,7 +1032,8 @@ async def get_waiver_targets(
         if entry and mine_ros and ros_weeks:
             ros_gain = ros.lineup_gains(mine_ros, entry, whole_slots, week, ros_weeks)["ros_gain"]
         target["claim_worth"] = horizon_worth(target["upgrade_points"], ros_gain,
-                                              len(ros_weeks) if ros_gain is not None else None)
+                                              len(ros_weeks) if ros_gain is not None else None,
+                                              (target.get("covers") or {}).get("gain"))
         target["ros_gain"] = ros_gain
 
     # Non-FAAB leagues: claim now, wait for free agency, or leave him — one
@@ -949,7 +1042,8 @@ async def get_waiver_targets(
         pid = str(target.get("player_id"))
         combined = target["claim_worth"]
         worth = (combined["worth"] if combined["ros_worth"] is not None
-                 else _claim_worth(target["verdict"], target["upgrade_points"]))
+                 else _claim_worth(target["verdict"], target["upgrade_points"],
+                                   (target.get("covers") or {}).get("gain")))
         target["waiver_strategy"] = priority_strategy(
             league, mine, worth=worth,
             demand=trend_demand(trend_rank.get(pid)),
@@ -991,14 +1085,17 @@ async def get_waiver_targets(
             logger.warning(f"next-week stashes unavailable: {e}")
 
     # Worth a claim: what the waiver strategy says to act on (claim now / add
-    # now); in a FAAB league, a real lineup upgrade. Speculative adds and
-    # "wait"/"dont_bother" targets are listed but not counted as claims.
+    # now); in a FAAB league, a real lineup upgrade or the cover for a starter
+    # who may sit. Speculative adds and "wait"/"dont_bother" targets are
+    # listed but not counted as claims.
     worth_claim = [
         t for t in top
         if ((t.get("waiver_strategy") or {}).get("recommendation") in ("claim_now", "add_now")
-            if t.get("waiver_strategy") is not None else t["verdict"] == "upgrade")
+            if t.get("waiver_strategy") is not None else t["verdict"] in ("upgrade", "cover"))
     ]
     claimed = {id(t) for t in worth_claim}
+    cover_claims = [t for t in worth_claim if t["verdict"] == "cover"]
+    covered = sorted({t["covers"]["player"] for t in cover_claims})
     speculative = [t for t in top if id(t) not in claimed and t["verdict"] == "speculative"]
 
     # Free-agent backups of your starters the league is adding: insurance,
@@ -1121,12 +1218,18 @@ async def get_waiver_targets(
         "method": (
             "free agents (nobody in the league rosters them) projected for the "
             "coming week in this league's scoring, ranked by how many points they "
-            "add to your best legal starting lineup (FLEX included)"
+            "add to your best legal starting lineup (FLEX included). verdict cover: "
+            "no lineup gain while your starter with an availability question plays, "
+            "but the fallback for his slot if he is ruled out (covers: whom, P(plays), "
+            "and gain, the expected points the claim adds to the week's plan -- the "
+            "same plan as late_game_risk in get_weekly_briefing)"
         ),
         "claims_worth_making": len(worth_claim),
         "speculative_listed": len(speculative),
         "message": (
-            (f"{len(worth_claim)} worth a claim, {len(speculative)} speculative"
+            (f"{len(worth_claim)} worth a claim"
+             + (f" ({len(cover_claims)} as cover for {', '.join(covered)})" if cover_claims else "")
+             + f", {len(speculative)} speculative"
              + (f", {len(top) - len(worth_claim) - len(speculative)} to wait on or skip"
                 if len(top) > len(worth_claim) + len(speculative) else "")
              + f" (from {len(pool_scored)} free agents) in week {week}."

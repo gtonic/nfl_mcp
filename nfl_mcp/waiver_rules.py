@@ -365,6 +365,11 @@ WEEK_HIGH_GAIN = 3.0
 WEEK_MEDIUM_GAIN = 1.5
 ROS_HIGH_GAIN_PER_WEEK = 2.0
 ROS_MEDIUM_GAIN_PER_WEEK = 0.75
+# Cover for a starter who may sit (`late_risk`): what the claimed player adds
+# to the week's expected points as his fallback, already weighted by how often
+# the starter sits -- so the bar is the planner's own (`late_risk.CLAIM_MARGIN`),
+# not the one a certain lineup upgrade has to clear.
+COVER_MEDIUM_GAIN = 0.5
 
 _WORTH_RANK = {"low": 0, "medium": 1, "high": 2}
 
@@ -386,7 +391,7 @@ def _gain_level(gain: float | None, high: float, medium: float) -> str | None:
 
 
 def horizon_worth(week_gain: float | None, ros_gain: float | None,
-                  ros_weeks: int | None) -> dict:
+                  ros_weeks: int | None, cover_gain: float | None = None) -> dict:
     """How much a claim is worth, judged on both horizons at once.
 
     get_waiver_targets used to judge this week only and recommend_faab_bid the
@@ -396,32 +401,47 @@ def horizon_worth(week_gain: float | None, ros_gain: float | None,
     week's game alone — the only case in which a claim that lands after his
     kickoff is worth nothing (``priority_strategy(this_week=...)``).
 
+    ``cover_gain`` is this week's other reason for a claim: the expected
+    points he adds as the fallback for a starter who may sit. It counts on
+    the week's side with its own bar (`COVER_MEDIUM_GAIN`), and ``driven_by``
+    says "cover" when the worth rests on it.
+
     Returns ``{worth, week_gain, week_worth, ros_gain, ros_gain_per_week,
-    ros_weeks, ros_worth, this_week_only, driven_by}``; ``worth`` is None
-    when neither gain is known.
+    ros_weeks, ros_worth, this_week_only, driven_by}`` (plus ``cover_gain``
+    and ``cover_worth`` when one was passed); ``worth`` is None when no gain
+    is known.
     """
     per_week = (round(ros_gain / ros_weeks, 2)
                 if ros_gain is not None and ros_weeks else None)
     week_worth = _gain_level(week_gain, WEEK_HIGH_GAIN, WEEK_MEDIUM_GAIN)
+    cover_worth = _gain_level(cover_gain, WEEK_HIGH_GAIN, COVER_MEDIUM_GAIN)
     ros_worth = _gain_level(per_week, ROS_HIGH_GAIN_PER_WEEK, ROS_MEDIUM_GAIN_PER_WEEK)
-    known = [w for w in (week_worth, ros_worth) if w is not None]
+    # This week's side: the lineup gain or the cover, whichever is worth more.
+    by_cover = cover_worth is not None and (
+        week_worth is None or _WORTH_RANK[cover_worth] > _WORTH_RANK[week_worth])
+    this_week = cover_worth if by_cover else week_worth
+    known = [w for w in (this_week, ros_worth) if w is not None]
     worth = max(known, key=_WORTH_RANK.__getitem__) if known else None
     this_week_only = ros_worth is None or (
-        week_worth is not None and _WORTH_RANK[ros_worth] < _WORTH_RANK[week_worth])
+        this_week is not None and _WORTH_RANK[ros_worth] < _WORTH_RANK[this_week])
     if worth is None:
         driven_by = None
     elif ros_worth is None:
         driven_by = "this_week"
-    elif week_worth is None:
+    elif this_week is None:
         driven_by = "rest_of_season"
-    elif _WORTH_RANK[week_worth] == _WORTH_RANK[ros_worth]:
+    elif _WORTH_RANK[this_week] == _WORTH_RANK[ros_worth]:
         driven_by = "both"
     else:
         driven_by = "this_week" if this_week_only else "rest_of_season"
+    if by_cover and driven_by == "this_week":
+        driven_by = "cover"
     return {
         "worth": worth,
         "week_gain": week_gain,
         "week_worth": week_worth,
+        **({"cover_gain": cover_gain, "cover_worth": cover_worth}
+           if cover_gain is not None else {}),
         "ros_gain": ros_gain,
         "ros_gain_per_week": per_week,
         "ros_weeks": ros_weeks,

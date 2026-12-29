@@ -243,9 +243,17 @@ def _after_final_report(final_report: dict | None, news_flags: list[dict] | None
     return False
 
 
+def carry_window(injury_index, team: str | None) -> dict | None:
+    """The team's status window (`status_carryover.windows`) an index from
+    `status_carryover.injury_index` carries, or None."""
+    carried = getattr(injury_index, "carried", None) or {}
+    return carried.get(normalize_team(team) or team)
+
+
 def designation_cleared_by(sleeper_status: str | None, report_status: str | None,
                            final_report: dict | None = None,
-                           news_flags: list[dict] | None = None) -> str | None:
+                           news_flags: list[dict] | None = None,
+                           window: dict | None = None) -> str | None:
     """Why a Sleeper game designation (Questionable / Doubtful) is stale, or
     None: ``"final_report"`` when the team's final practice report is out and
     gives him none (`practice_reports.final_designation`; every designation
@@ -253,7 +261,15 @@ def designation_cleared_by(sleeper_status: str | None, report_status: str | None
     report", `news_signals.designation_cleared`). Never while the ESPN report
     still carries a designation of its own. Michael Wilson, week 9 2026: Q on
     Sleeper from Monday, off the Cardinals' final report Friday, still priced
-    as questionable on Saturday."""
+    as questionable on Saturday.
+
+    ``"returned_in_game"``: inside the team's status window (``window``: the
+    last game has kicked off, no practice report of the next one yet) the
+    designation is the one Sleeper set while he was questionable to return,
+    and the news says he came back in that game with nothing since
+    (`news_signals.returned_in_game`). Woody Marks, week 16 2026: ankle
+    before halftime, back for the second half and 17 carries, "Questionable"
+    on Sleeper and discounted by a fifth for week 17 four days later."""
     from . import news_signals
     from .projections import availability
     if report_status or availability(sleeper_status) not in ("questionable", "doubtful"):
@@ -267,6 +283,9 @@ def designation_cleared_by(sleeper_status: str | None, report_status: str | None
         return "final_report"
     if news_signals.designation_cleared(news_flags):
         return "news"
+    if window and not window.get("ahead") and news_signals.returned_in_game(
+            news_flags, window.get("last_kickoff")):
+        return "returned_in_game"
     return None
 
 
@@ -288,8 +307,9 @@ def resolve_injury(
     the report's game designation (Questionable, ...) is his status, and
     ``reserve_lifted: True`` says so. Likewise a Questionable / Doubtful
     from Sleeper that the team's final report (``final_report``) or fresh
-    news no longer carries (`designation_cleared_by`): he is healthy, and
-    the result is None.
+    news no longer carries, or that was an in-game "questionable to return"
+    he returned from (`designation_cleared_by`): he is healthy, and the
+    result is None.
 
     An index from `status_carryover.injury_index` also says which teams'
     statuses still describe a game already played; for those an Out /
@@ -314,7 +334,11 @@ def resolve_injury(
     if lifted:
         status = None if is_reserve(report_status) else report_status
         report_status = status
-    elif designation_cleared_by(sleeper_status, report_status, final_report, news_flags):
+    elif designation_cleared_by(
+            sleeper_status, report_status, final_report, news_flags,
+            # Only his own Questionable / Doubtful: an Out carried over as an
+            # open question was not an in-game "questionable to return".
+            window if sleeper_status == raw_sleeper_status else None):
         status = None
     else:
         status = worst_status(sleeper_status, report_status)

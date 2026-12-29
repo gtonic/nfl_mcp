@@ -420,9 +420,15 @@ async def get_lineup_contingencies(
     P(plays), the replacements (bench players and instant-add free agents
     that fit his slot -- directly or by moving a flex starter -- each with
     kickoff and projection, plus the drop an add needs on a full roster), and
-    the options keep / swap / wait with their expected points. Times are UTC
-    and Europe/Vienna (*_local). The same block is `late_game_risk` in
-    get_weekly_briefing and analyze_lineup.
+    the options keep / swap / wait with their expected points. Players on
+    waivers whose claim lands before both kickoffs are `waiver_claims`, each
+    with what the plan is worth if the claim goes through (`expected_points`,
+    `gain` over the recommendation without it, `role`: fallback at his
+    inactives, or starter). A claim that adds 0.5 points or more is
+    `options.claim` and the first step (`claim`, with `otherwise`: the
+    recommendation if the claim loses); entering it is then the decision
+    deadline. Times are UTC and Europe/Vienna (*_local). The same block is
+    `late_game_risk` in get_weekly_briefing and analyze_lineup.
 
     Parameters:
         league_id: Sleeper league id
@@ -431,10 +437,13 @@ async def get_lineup_contingencies(
 
     Returns: {late_game_risk {at_risk [{player, slot, kickoff_local,
         inactives_expected_local, expected_points, if_active_points,
-        play_probability, replacements [...], options {keep, swap, wait},
-        recommendation (keep|swap_now|wait|no_alternative),
-        decision_deadline_local, summary}], earliest_deadline_local,
-        summary}, roster_id, week, season, success}
+        play_probability, replacements [...], options {keep, swap, wait,
+        claim}, waiver_claims [{player, projected_points, role,
+        expected_points, gain, claim_processes_at_local, drop?}], claim
+        {player, role, expected_points, gain, enter_by_local, drop?,
+        otherwise, summary}, recommendation (keep|swap_now|wait|
+        no_alternative), decision_deadline_local, summary}],
+        earliest_deadline_local, summary}, roster_id, week, season, success}
 
     Example: get_lineup_contingencies(league_id="1388610560915959808", roster_id=1)
     """

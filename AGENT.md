@@ -329,8 +329,13 @@ Advanced waiver wire intelligence:
   - Use case: the weekly waiver claim. Prefer this over `get_trending_players`,
     which reports league-agnostic add counts and includes players already taken
   - Returns: targets (with projected_points, floor/ceiling, replacement_level,
-    upgrade_points, trending_adds, verdict), drop_candidates,
-    replacement_levels, thin_positions, waiver_type, pool_size
+    upgrade_points, trending_adds, verdict: upgrade | cover | speculative),
+    drop_candidates, replacement_levels, thin_positions, waiver_type, pool_size
+  - Verdict `cover`: no lineup gain while your starter with an availability
+    question plays, but the free agent who takes his slot if he is ruled out.
+    `covers` names the starter, his P(plays), the role (fallback at his
+    inactives, or starter) and `gain`, the expected points the claim adds to
+    the week's plan (the plan `late_game_risk` shows; listed at 0.5 or more)
 
 - **`get_waiver_log`**: what already happened on the league's waiver wire
   - Parameters: `league_id`, `round` (optional, default current week),
@@ -529,7 +534,8 @@ sentence; it is the decision.
 - **`get_lineup_contingencies`**: When to decide on a questionable starter, and what to do: keep, swap before the replacement locks, or wait for his inactives.
   - Parameters: `league_id` (required), `roster_id` or `user_id`, `week`, `season`
   - Inactives come ~90 min before HIS kickoff, but each replacement locks at ITS kickoff: a Monday-night starter with only Sunday alternatives must be decided before Sunday's earliest relevant lock. Times in Europe/Vienna (`*_local`).
-  - Returns: late_game_risk {at_risk [{player, slot, kickoff_local, inactives_expected_local, expected_points, if_active_points, play_probability, replacements [{player, source (bench|free_agent), projected_points, kickoff_local, unlocked_at_his_inactives, drop?, via?}], options {keep, swap, wait}, recommendation (keep|swap_now|wait|no_alternative), decision_deadline_local, summary}], earliest_deadline_local, summary}
+  - Returns: late_game_risk {at_risk [{player, slot, kickoff_local, inactives_expected_local, expected_points, if_active_points, play_probability, replacements [{player, source (bench|free_agent), projected_points, kickoff_local, unlocked_at_his_inactives, drop?, via?}], options {keep, swap, wait, claim}, waiver_claims [{player, projected_points, role (fallback|starter), expected_points, gain, claim_processes_at_local, drop?}], claim {player, role, expected_points, gain, enter_by_local, drop?, otherwise, summary}, recommendation (keep|swap_now|wait|no_alternative), decision_deadline_local, summary}], earliest_deadline_local, summary
+  - `waiver_claims`: players on waivers whose claim lands before both kickoffs, each with what the plan is worth if the claim goes through (`gain` over the recommendation without it). With a gain of 0.5 or more the best one is the first step (`claim`, `options.claim`); `otherwise` is the recommendation if the claim loses, and entering the claim is the decision deadline.}
 - **`get_win_probability_lineup`**: Pick the lineup that maximizes P(beating this specific opponent).
   - Parameters: `your_players` (required), `opponent_players` (required), `slots` (optional), `stack_correlation` (optional, default 0.35), `risk_mode` (optional), `league_id` + `roster_id` (optional, playoff odds for auto)
   - Returns: risk_mode, risk_reason, risk_adjustment, recommended_lineup, win_probability, projected_points, opponent_projected_points, projected_margin, you_are, strategy, points_optimal_lineup
@@ -577,7 +583,7 @@ sentence; it is the decision.
   - Sources: ESPN's fantasy player feed (RotoWire notes), NBC Sports / Rotoworld, CBS (stored by `refresh_data(scope=["news"])` / the prefetch loop) plus the current injury blurb; a note several sources carry is one entry.
   - Parameters: `players` (names or Sleeper ids, up to 30), `days` (default 7, 1-30), `league_id` (optional: resolves shared names to the rostered player; alone, lists every rostered QB/RB/WR/TE/K with news)
   - Returns: players [{name, player_id, team, position, injury_status, items, news_flags [{flag, weight, snippet, date_reported, source, url, conditional?}], news_adjustment, timeline [{published_at, headline, text, source, url, sources, flags}]}], unresolved, sources (fetch freshness and health per source: ok / degraded / failing, detail, consecutive_failures, next_attempt_at), warnings (a stale store, a source that is not ok)
-  - Flags: benched, committee, lead_role, limited_snaps, week_to_week, designated_to_return (IR/PUP/NFI window opened or activated), practice_progress (back at practice), expected_to_play, unlikely_to_play, ruled_out, inactive_healthy_scratch (reported only). A flag inside a condition is `conditional` (a conditional lead role counts at half weight; others not at all); a timeline entry shows it as `lead_role?`.
+  - Flags: benched, committee, lead_role, limited_snaps, week_to_week, designated_to_return (IR/PUP/NFI window opened or activated), practice_progress (back at practice), expected_to_play, unlikely_to_play, ruled_out, inactive_healthy_scratch (reported only), returned_to_game and left_game (from a game in progress: back in it after an injury / out of it for good). A flag inside a condition is `conditional` (a conditional lead role counts at half weight; others not at all); a timeline entry shows it as `lead_role?`.
   - Switching a source off is one env line on the server: `NFL_MCP_NEWS_SOURCES=-nbc` (all but NBC), `=espn_fantasy` (ESPN only), `=none`.
 
 ### 15. Opponent & Season Strategy (2 tools)

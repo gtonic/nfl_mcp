@@ -51,6 +51,14 @@ the lead back". This reads them with a small rule-based classifier
                             / "set to miss Week 5"
     inactive_healthy_scratch  "(coach's decision) inactive", a healthy
                             scratch -- reported only (a backup's routine)
+    returned_to_game        left a game hurt and came back in it ("has
+                            returned to Thursday's game", "exited ..., but
+                            returned") -- reported, and read by
+                            :func:`returned_in_game`: Sleeper's in-game
+                            "Questionable" is stale after it
+    left_game               left a game and did not come back ("ruled out
+                            for the remainder", "did not return") --
+                            reported; undoes an earlier return
 
 Each flag keeps its source snippet, the report date and a recency weight
 (``0.5 ** (age_days / HALF_LIFE_DAYS)``; nothing older than
@@ -130,6 +138,12 @@ _DAY = r"(?:sunday|monday|thursday|saturday|friday|tonight|this week|week \d+)"
 _NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
                  "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12}
 _NUM = r"(?:\d{1,2}|" + "|".join(_NUMBER_WORDS) + r")"
+# After "return" / "rejoin": what makes it something other than coming back
+# into the game -- practice ("able to return to a limited showing in Friday's
+# practice"), the sideline ("rejoin the team on the sideline"), an absence
+# ("cleared to return Sunday from a two-game absence").
+_NOT_A_GAME_RETURN = (r"(?![^.;,]{0,40}\b(?:practice|sideline|showing|session)\b)"
+                      r"(?!\s+(?:[\w']+\s+){0,2}from\b)")
 PATTERNS: dict[str, tuple[str, ...]] = {
     # A healthy scratch: inactive by the coach's choice, not an injury.
     # For a backup (the third QB, the fifth receiver) it is every week's
@@ -377,6 +391,49 @@ PATTERNS: dict[str, tuple[str, ...]] = {
         r"\bpracticed for the first time since\b",
         r"\breturned to the field\b(?= (?:on )?(?:monday|tuesday|wednesday|thursday|friday|saturday))",
     ),
+    # Left a game hurt and came back in it: "has returned to Thursday's
+    # game", "was able to rejoin the offense", "exited before halftime ...,
+    # but the back returned and ...". Not a return from an absence ("returned
+    # to action in Week 14"), to practice or to the sideline, and not one he
+    # left again in the same sentence (`_RETURN_UNDONE_RE`). Read by
+    # `returned_in_game` only: the "Questionable" Sleeper sets for a player
+    # who is questionable to return stays after the final whistle (Woody
+    # Marks, week 16 2026: back for the second half, 17 carries, still
+    # priced as questionable four days later).
+    "returned_to_game": (
+        r"(?<!from )(?<!of )\breturn(?:ed|ing) to (?:the|a|an|\w+day's|tonight's)(?: week \d+)? "
+        r"(?:game|contest|matchup|win|loss|victory|defeat)\b",
+        r"\b(?:was|were|been) (?:(?:quickly|subsequently|later|eventually|ultimately|soon|then|"
+        r"still|also) )?(?:cleared|able) to (?:return|re-?enter|rejoin|check back in(?:to)?)\b"
+        + _NOT_A_GAME_RETURN,
+        r"\bmanaged to (?:return|re-?enter)\b" + _NOT_A_GAME_RETURN,
+        r"\b(?:received|got|was given|earned) clearance to (?:return|re-?enter)\b"
+        + _NOT_A_GAME_RETURN,
+        r"\breturn(?:ed|ing)(?: to action| to the field)? (?:for|in|during|early in|late in|"
+        r"midway through) the (?:second|third|fourth|2nd|3rd|4th|final|next) "
+        r"(?:half|quarter|series|drive|possession)\b",
+        r"(?<!may have )(?<!might have )(?<!could have )(?<!would have )"
+        r"\bre-?entered (?:the|\w+day's|tonight's) (?:game|contest)\b",
+        r"\b(?:is|was) back (?:in|on the field for) (?:the|\w+day's|tonight's) "
+        r"(?:game|contest|second half|third quarter|fourth quarter)\b",
+        # "..., but the second-year back returned and ...": only after an exit
+        # in the same sentence (`_EXIT_RE`, checked in `classify`).
+        r"\b(?:but|before|then)\b[^.;,]{0,60}?\breturn(?:ed|ing)\b"
+        r"(?!\s+(?:as\b|a\b|an\b|\d|the (?:opening )?(?:kick|punt)|kicks?\b|punts?\b|limited\b|"
+        r"full\b))" + _NOT_A_GAME_RETURN,
+    ),
+    # Left a game and did not come back: "ruled out for the remainder",
+    # "did not return", "left the game for good". An in-game ruling, not a
+    # verdict on the next game (`ruled_out` leaves "for the rest of" out for
+    # that reason) -- but it undoes an earlier return (`returned_in_game`).
+    "left_game": (
+        r"\bruled out for the (?:rest|remainder|balance)\b",
+        r"\b(?:won't|will not|did not|didn't|has not|hasn't|have not|unable to|never) "
+        r"return(?:ed)?\b(?!\s+(?:a |an |any |the )?(?:kick|punt)\w*)" + _NOT_A_GAME_RETURN,
+        r"\b(?:left|exited|departed)\b[^.;]{0,60}\bfor good\b",
+        r"\bdone for the (?:day|night|game|afternoon|evening)\b",
+        r"\bcarted (?:off|to the locker room)\b",
+    ),
 }
 # Flags a negation just before the phrase cancels ("won't be benched",
 # "isn't expected to start", "hasn't been ruled out", "has yet to be ruled
@@ -384,10 +441,31 @@ PATTERNS: dict[str, tuple[str, ...]] = {
 NEGATABLE = {"benched", "committee", "lead_role", "limited_snaps", "expected_to_play", "designated",
              "week_to_week", "ruled_out", "designated_to_return", "practice_progress",
              "inactive_healthy_scratch", "multi_week_absence", "snap_share_drop",
-             "game_time_decision"}
+             "game_time_decision", "returned_to_game"}
 # Flags a question cancels ("who will be the lead runner", "a decision has
 # yet to be made regarding whether he will be placed on injured reserve").
-QUESTION_FLAGS = {"lead_role", "multi_week_absence", "expected_to_play"}
+QUESTION_FLAGS = {"lead_role", "multi_week_absence", "expected_to_play", "returned_to_game"}
+# What makes "..., but he returned" an in-game return: he had left the game
+# earlier in the sentence. "left" only as a verb ("left the game", "left in
+# the third quarter"), not "left ankle".
+_EXIT_RE = re.compile(
+    r"\b(?:exit(?:ed|ing)|departed|departure|forced out|knocked out of|carted off|helped off|"
+    r"locker room|medical tent|blue tent|questionable to return|evaluated for|"
+    r"left (?:the |\w+day's |tonight's |early\b|in the |during |with |after |late |midway |"
+    r"briefly\b|for the )|briefly left|"
+    r"missed (?:most|part|some|much|a (?:series|drive|few (?:plays|snaps)))\b)", re.I)
+_RETURN_TAIL_RE = re.compile(r"^(?:but|before|then)\b", re.I)
+# ... and what undoes a return later in the same sentence: "re-entered the
+# game but was pulled shortly after and ruled out", "returned in the third
+# quarter but then left the game for good", "but he hasn't joined his
+# teammates coming out of the locker room".
+_RETURN_UNDONE_RE = re.compile(
+    r"\b(?:hasn't|has not|didn't|did not|wasn't able|was not able|never|ruled out|for good|"
+    r"was pulled|(?:left|exited|departed) again|re-?injur\w+|aggravat\w+|"
+    r"(?:taken|went|headed|carted) (?:back )?to the locker room|"
+    r"(?:prior to|before) (?:his|a|an|another|suffering|sustaining|injuring|leaving|exiting|"
+    r"being|getting)|then (?:left|exited|departed|took)|"
+    r"(?:sustained|suffered) (?:a|an|another)|took a (?:big |hard |huge )?(?:shot|hit))\b", re.I)
 # A lead role the sentence only asks about ("to get a sense of who among
 # the duo will be Chicago's lead runner") is not one.
 _QUESTION_RE = re.compile(r"\b(?:who|whether|which|wonder(?:s|ed|ing)?)\b[^.;]*$", re.I)
@@ -430,7 +508,8 @@ _COMPILED = {flag: tuple(re.compile(p, re.I) for p in pats) for flag, pats in PA
 # weeks") are not conditions.
 CONDITIONAL_FLAGS = {"lead_role", "committee", "benched", "ruled_out", "unlikely_to_play",
                      "expected_to_play", "inactive_healthy_scratch", "multi_week_absence",
-                     "snap_share_drop", "designated_to_return"}
+                     "snap_share_drop", "designated_to_return", "returned_to_game",
+                     "left_game"}
 CONDITIONAL_KEEP = {"lead_role"}
 CONDITIONAL_WEIGHT = 0.5
 # "if" / "unless" / "in the event" / "in case" ("a backup plan in case
@@ -558,6 +637,8 @@ EFFECTS: dict[str, dict[str, float]] = {
     "game_time_decision": {"model_mult": 1.0, "confidence": -3},
     # Information for the designation reading only; the status prices it.
     "designated": {"model_mult": 1.0, "confidence": 0},
+    "returned_to_game": {"model_mult": 1.0, "confidence": 0},
+    "left_game": {"model_mult": 1.0, "confidence": 0},
 }
 # Flags whose multiplier `role_shift`'s lost role already prices (the model
 # reweights its volume from the break week): confidence only then.
@@ -839,6 +920,17 @@ def classify(text: str | None, owner: str = "", names: dict[str, str | None] | N
                         # a split (Hampton, week 10 2026).
                         taken.append((m.start(), m.end()))
                         continue
+                    if flag == "left_game" and any(
+                            p.search(sentence, m.end()) for p in _COMPILED["returned_to_game"]):
+                        # "Despite being carted off at one point, Burks was
+                        # cleared to return": he came back.
+                        continue
+                    if flag == "returned_to_game" and (
+                            _RETURN_UNDONE_RE.search(sentence[m.end():])
+                            or (_RETURN_TAIL_RE.match(m.group(0)) and not _EXIT_RE.search(before))):
+                        # "..., but he returned to form": no exit before it;
+                        # "returned ... but then left for good": undone.
+                        continue
                     impression = flag == "ruled_out" and bool(_IMPRESSION_RE.search(before))
                     if flag in NEGATABLE and _NEGATION_RE.search(before):
                         if flag == "expected_to_play":
@@ -1022,6 +1114,36 @@ def designation_cleared(flags: list[dict] | None, now: datetime | None = None) -
     doubt = [d for f in flags or [] if f.get("flag") in _LATER_DOUBT and not f.get("conditional")
              and (d := _parse_date(f.get("date_reported"))) is not None]
     return not any(d > newest for d in doubt)
+
+
+# What reopens the question after an in-game return: the days after brought
+# a doubt of their own, or -- from the return note on, the note itself
+# included -- he left again or was ruled out.
+_RETURN_DOUBT = ("game_time_decision", "designated", "week_to_week", "multi_week_absence")
+_RETURN_UNDONE = ("left_game", "ruled_out", "unlikely_to_play")
+
+
+def returned_in_game(flags: list[dict] | None, since) -> bool:
+    """Whether the news says he left his team's last game hurt and came back
+    in it: a ``returned_to_game`` note dated from that kickoff on (``since``,
+    a datetime or ISO string), not undone by him leaving again
+    (``left_game``, a ruling) and with no doubt reported after it. The
+    "Questionable" Sleeper set while he was questionable to return is then
+    about a question that game answered (see `injury_match.resolve_injury`)."""
+    start = since if isinstance(since, datetime) else _parse_date(since)
+    if start is None:
+        return False
+
+    def dated(names) -> list[datetime]:
+        return [d for f in flags or [] if f.get("flag") in names and not f.get("conditional")
+                and (d := _parse_date(f.get("date_reported"))) is not None]
+
+    back = [d for d in dated(("returned_to_game",)) if d >= start]
+    if not back:
+        return False
+    newest = max(back)
+    return not (any(d > newest for d in dated(_RETURN_DOUBT))
+                or any(d >= newest for d in dated(_RETURN_UNDONE)))
 
 
 _RETURN_WEEK_RE = re.compile(r"\bweek (\d{1,2})\b", re.I)

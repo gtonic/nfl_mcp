@@ -35,8 +35,9 @@ async def get_player_news(
     carry is one entry (`sources` lists each copy with its link). Also the
     flags the projections read from that text (benched, committee, lead_role,
     limited_snaps, week_to_week, designated_to_return, practice_progress,
-    expected_to_play, unlikely_to_play, ruled_out, inactive_healthy_scratch),
-    each with source, url and snippet; a teammate's note that names him
+    expected_to_play, unlikely_to_play, ruled_out, inactive_healthy_scratch;
+    from a game in progress returned_to_game and left_game), each with
+    source, url and snippet; a teammate's note that names him
     counts for him. A flag inside a condition ("would be the lead back if
     Hall can't go") is `conditional` (a timeline entry shows it as
     "lead_role?"). Reads the store only: refresh it with

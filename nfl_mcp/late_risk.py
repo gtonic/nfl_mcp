@@ -31,9 +31,15 @@ decision", gameday list not published yet) this works out:
   that seating and the swap becomes the first step (``rearrange``) and the
   first deadline.
 
-- **waiver_claims**: players on waivers who would beat every replacement
-  above and whose claim lands before both kickoffs (`_claim_options`). Listed,
-  not weighed: a claim cannot wait for the inactives, and it can lose.
+- **waiver_claims**: players on waivers whose claim lands before both
+  kickoffs and who would beat every replacement above -- or, still unlocked at
+  his inactives, the fallback "wait" counts on (`_claim_options`). Each is
+  weighed: what the plan is worth if the claim goes through (as the fallback
+  for "wait", or started outright) against the recommendation without it
+  (``gain``). A claim cannot wait for the inactives and it can lose, so it
+  never replaces the recommendation: when it adds `CLAIM_MARGIN` or more it
+  becomes the first step (``claim``), with the recommendation as what to do
+  if it does not go through.
 
 Two at-risk starters never count on the same replacement, nor on dropping the
 same player (`plan_contingencies`). ``start_first`` covers the opposite seat: an
@@ -432,24 +438,31 @@ def _rearrangement(starter: dict, starters: list[dict], pool: list[dict], bench:
 
 
 MAX_CLAIMS = 3
+# What a claim has to add to the plan's expected points to be its first step:
+# it costs a roster spot (and, under rolling waivers, the place in the order).
+CLAIM_MARGIN = 0.5
 
 
 def _claim_options(starter: dict, free_agents: list[dict], best: float, needs_drop: bool,
-                   taken: frozenset = frozenset(), check: datetime | None = None) -> list[dict]:
-    """Players on waivers who would beat every replacement the planner can
-    move (``best`` points), for his slot: a claim on each lands before his own
-    kickoff and before the starter's.
+                   taken: frozenset = frozenset(), check: datetime | None = None,
+                   fallback: float | None = None) -> list[dict]:
+    """Players on waivers worth a claim for his slot: a claim on each lands
+    before his own kickoff and before the starter's, and he would beat every
+    replacement the planner can move (``best`` points) -- or, when he is still
+    unlocked at the starter's inactives, the fallback "wait" has
+    (``fallback`` points; None: there is none).
 
     The planner's options are bench players and instant adds, which can wait
     for the inactives. Early in the week nearly every unrostered player is
     locked on waivers until the waiver-day run, and under daily waivers every
     add on the day before a run is a claim: Monday of week 16 2026, planning
-    the week-17 final around Mike Evans (Q), the answer was Keenan Allen -- same
-    game, on waivers until Wednesday's run -- and the plan showed no free agent
-    at all. A claim is not a move for the inactives, so these are listed, not
-    weighed: it costs the roster spot when it processes, and it can lose.
-    ``unlocked_at_his_inactives`` says whether the claimed player could still
-    take the slot once the starter's list is out (``check``).
+    the week-17 final around Mike Evans (Q), the best fallback was on waivers
+    until Wednesday's run -- and the plan showed no free agent at all. A claim
+    is not a move for the inactives: it costs the roster spot when it
+    processes, and it can lose. ``role`` says what the claimed player would
+    be: ``fallback`` when he could still take the slot once the starter's
+    list is out (``check``), ``starter`` when he locks before that and would
+    have to start outright. `_weigh_claims` prices each.
     """
     kick = _kick(starter)
     rows = []
@@ -457,11 +470,14 @@ def _claim_options(starter: dict, free_agents: list[dict], best: float, needs_dr
         claim = f.get("claim")
         points = float(f.get("projected_points") or 0.0)
         lands = parse_kickoff((claim or {}).get("processes_at"))
-        if not claim or lands is None or points <= best or f.get("player_id") in taken \
+        if not claim or lands is None or f.get("player_id") in taken \
                 or not slot_accepts(starter.get("slot"), f.get("position")) \
                 or (kick is not None and lands >= kick - ACTION_MARGIN):
             continue
         his_kick = _kick(f)
+        unlocked = bool(check is None or his_kick is None or his_kick - ACTION_MARGIN > check)
+        if points <= best and not (unlocked and (fallback is None or points > fallback)):
+            continue
         rows.append({
             "player": f["name"], "player_id": f.get("player_id"), "position": f.get("position"),
             "team": f.get("team"), "projected_points": round(points, 1),
@@ -470,11 +486,52 @@ def _claim_options(starter: dict, free_agents: list[dict], best: float, needs_dr
             "claim_processes_at": _iso(lands), "claim_processes_at_local": local_time(lands),
             "on_waivers_because": claim.get("reason"),
             "needs_drop": needs_drop,
-            "unlocked_at_his_inactives": bool(check is None or his_kick is None
-                                              or his_kick - ACTION_MARGIN > check),
+            "unlocked_at_his_inactives": unlocked,
+            "role": "fallback" if unlocked else "starter",
         })
     rows.sort(key=lambda r: -r["projected_points"])
-    return rows[:MAX_CLAIMS]
+    return rows
+
+
+def _weigh_claims(claims: list[dict], starter: dict, bench: list[dict], *, keep_ev: float,
+                  active_pts: float | None, p: float, certain: float, needs_drop: bool,
+                  taken: frozenset, weeks_left: int | None) -> list[dict]:
+    """``claims`` with what each is worth: ``expected_points`` of the plan if
+    the claim goes through (he is the fallback at the inactives --
+    `wait_points` -- or starts outright), ``gain`` over the recommendation
+    without it (``certain``), and the drop it costs on a full roster. Best
+    gain first, `MAX_CLAIMS` rows.
+
+    Starting a claimed player outright is worth his points only when that
+    beats keeping the starter by `SWAP_MARGIN`, as with any swap. It is all a
+    player who locks before the inactives can do, and what one who projects
+    above the starter's if-active points does as well (``role`` starter). A
+    claim that needs a drop nobody can give is listed without a gain.
+    """
+    out = []
+    for row in claims:
+        row = dict(row)
+        points = float(row["projected_points"])
+        outright = round(points, 1) if points > keep_ev + SWAP_MARGIN else None
+        value: float | None = outright
+        if row["role"] == "fallback":
+            value = wait_points(keep_ev, active_pts, p, points)
+            if outright is not None and outright > value:
+                value, row["role"] = outright, "starter"
+        if needs_drop:
+            lands = parse_kickoff(row["claim_processes_at"])
+            drop = _pick_drop(bench, {starter.get("player_id")} | taken, lands or _now(),
+                              points, weeks_left, starter.get("slot"))
+            row["drop"] = drop["name"] if drop else None
+            row["drop_id"] = drop.get("player_id") if drop else None
+            if drop is None:
+                value = None  # nobody to drop for him: the claim cannot be made
+        if value is not None:
+            row["expected_points"] = value
+            row["gain"] = round(value - certain, 1)
+        out.append(row)
+    out.sort(key=lambda r: (-float(r.get("gain", float("-inf"))), -r["projected_points"]))
+    return out[:MAX_CLAIMS]
 
 
 def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
@@ -499,8 +556,6 @@ def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
                if float(f.get("projected_points") or 0) > 0 and not f.get("claim")])
     needs_drop = open_spots is not None and open_spots <= 0
     viable = _viable(starter, starters, pool, bench, needs_drop, check, now, taken, weeks_left)
-    claims = _claim_options(starter, free_agents, max((v for v, _ in viable), default=0.0),
-                            needs_drop, taken, check)
 
     keep_ev = expected
     swap = viable[0] if viable else None
@@ -517,6 +572,8 @@ def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
         if rearrange is not None:
             wait = rearrange["fallback"]
     wait_ev = wait_points(keep_ev, active_pts, p, wait[0]) if wait else None
+    claims = _claim_options(starter, free_agents, max((v for v, _ in viable), default=0.0),
+                            needs_drop, taken, check, wait[0] if wait else None)
     # The deadline: the earliest lock among the best still-unlocked options.
     top = max((v for v, _ in viable), default=0.0)
     best_band = [r for v, r in viable if v >= top - BEST_BAND]
@@ -623,16 +680,51 @@ def plan_starter(starter: dict, starters: list[dict], bench: list[dict],
             plan["close_call"] = True
     if rec != "wait" and band_deadline and (deadline is None or band_deadline < deadline):
         deadline = band_deadline
-    if claims:
+    plan["options"]["claim"] = None
+    if claims and (starter.get("gameday_status") or "").lower() != "inactive":
+        # What the recommendation is worth without a claim, to weigh one against.
+        certain = {"wait": wait_ev, "swap_now": swap[0] if swap else None}.get(rec)
+        claims = _weigh_claims(claims, starter, bench, keep_ev=keep_ev, active_pts=active_pts,
+                               p=p, certain=round(certain if certain is not None else keep_ev, 1),
+                               needs_drop=needs_drop, taken=taken, weeks_left=weeks_left)
         plan["waiver_claims"] = claims
         plan["waiver_claims_note"] = (
             "on waivers, so none of the options above: a claim has to be entered before it "
             "processes, takes the roster spot then, and goes to a manager ahead of you in "
-            "the waiver order if he claims too")
+            "the waiver order if he claims too. expected_points is the plan if the claim goes "
+            "through (role fallback: he replaces the starter when the inactives rule him out; "
+            "role starter: he starts outright), gain what that adds to the recommendation")
         top_claim = claims[0]
-        why += (f"; on waivers: {top_claim['player']} ({top_claim['projected_points']:.1f}) -- a "
-                f"claim processes {_fmt(parse_kickoff(top_claim['claim_processes_at']))}, "
-                f"before {poss} kickoff")
+        lands = parse_kickoff(top_claim["claim_processes_at"])
+        if (top_claim.get("gain") or 0.0) >= CLAIM_MARGIN:
+            use = (f"he is the fallback at {poss} inactives (~{_fmt(inactives)}; he locks "
+                   f"{_fmt(parse_kickoff(top_claim['kickoff']))})"
+                   if top_claim["role"] == "fallback" else f"start him over {name}")
+            step = (f"claim {top_claim['player']} ({top_claim['projected_points']:.1f}) before "
+                    f"{_fmt(lands)}"
+                    + (f", dropping {top_claim['drop']}" if top_claim.get("drop") else "")
+                    + f": if it goes through, {use} -- {top_claim['expected_points']:.1f} "
+                    f"expected vs {top_claim['expected_points'] - top_claim['gain']:.1f} without")
+            plan["options"]["claim"] = {
+                "player": top_claim["player"], "player_id": top_claim.get("player_id"),
+                "role": top_claim["role"], "expected_points": top_claim["expected_points"],
+                "gain": top_claim["gain"],
+                "enter_by": top_claim["claim_processes_at"],
+                "enter_by_local": top_claim["claim_processes_at_local"],
+                **({"drop": top_claim.get("drop"), "drop_id": top_claim.get("drop_id")}
+                   if needs_drop else {}),
+            }
+            # The first step, with the recommendation as what to do if the
+            # claim loses; entering it is the first deadline.
+            plan["claim"] = {**plan["options"]["claim"], "otherwise": rec, "summary": step}
+            why = f"{step}; if it does not: {why}"
+            if lands is not None and (deadline is None or lands < deadline):
+                deadline = lands
+        else:
+            why += (f"; on waivers: {top_claim['player']} ({top_claim['projected_points']:.1f}) -- a "
+                    f"claim processes {_fmt(lands)}, before {poss} kickoff"
+                    + (", but the bench has nobody to drop for him"
+                       if needs_drop and not top_claim.get("drop") else ""))
     plan.update({
         "recommendation": rec,
         # With "wait": when to look (his list is out), before the fallback locks.
@@ -650,7 +742,9 @@ def _committed(plan: dict) -> set:
             "wait": (options.get("wait") or {}).get("fallback")}.get(plan["recommendation"])
     row = plan.get("_fallback") if plan["recommendation"] == "wait" else None
     row = row or next((r for r in plan["replacements"] if r["player"] == name), None)
-    return {i for i in (row.get("player_id"), row.get("drop_id")) if i} if row else set()
+    claim = plan.get("claim") or {}
+    return {i for i in ((row or {}).get("player_id"), (row or {}).get("drop_id"),
+                        claim.get("player_id"), claim.get("drop_id")) if i}
 
 
 def _allocate(starters: list[dict], bench: list[dict], free_agents: list[dict],
@@ -767,7 +861,9 @@ def plan_contingencies(starters: list[dict], bench: list[dict],
         "method": ("inactives come ~90 min before each kickoff; a replacement locks at its own "
                    "kickoff. keep = his expected points; swap = the replacement's; wait = his "
                    "expected points plus a still-unlocked fallback's in the share of weeks he "
-                   "sits (1 - expected / if-active points)."),
+                   "sits (1 - expected / if-active points). claim = the same with a player on "
+                   "waivers, if the claim goes through: the first step when it adds "
+                   f"{CLAIM_MARGIN} points or more, the recommendation is what is left if it loses."),
     }
 
 
@@ -858,7 +954,7 @@ async def free_agent_options(league: dict, rosters: list[dict], db, season: int,
     from .player_pool import playing_options
     from .projections import project_players
     from .scoring import league_scoring
-    from .waiver_rules import latest_drops, waiver_status
+    from .waiver_rules import latest_drops
     from .waiver_target_tools import _is_claimable, _to_projection_input
 
     now = now or _now()
@@ -899,9 +995,23 @@ async def free_agent_options(league: dict, rosters: list[dict], db, season: int,
         for pid, when in latest_drops((resp or {}).get("transactions")).items():
             if pid not in dropped or when > dropped[pid]:
                 dropped[pid] = when
+    return free_agent_rows((proj or {}).get("projections") or [], inputs, games, previous,
+                           dropped, league, now, limit)
+
+
+def free_agent_rows(projections: list[dict], inputs: list[dict], games: dict, previous: dict,
+                    dropped: dict, league: dict, now: datetime,
+                    limit: int = FREE_AGENT_LIMIT) -> list[dict]:
+    """Projected free agents in the planner's shape, the best ``limit`` per
+    position of each kind: instant adds, and -- with a ``claim`` entry --
+    players on waivers whose claim lands before their kickoff. ``previous``
+    are last week's games and ``dropped`` the latest drop per player id, which
+    is what `waiver_status` times an add by."""
+    from .waiver_rules import waiver_status
+
     by_key = {(i["name"], i["team"]): i for i in inputs}
     out: dict[tuple[str, str], list[dict]] = {}
-    for p in (proj or {}).get("projections") or []:
+    for p in projections:
         inp = by_key.get((p.get("player"), p.get("team")))
         row = from_projection(p, inp, games, now)
         timing = waiver_status(
@@ -971,11 +1081,12 @@ def attach_news(starters: list[dict], db, week: int | None = None) -> list[dict]
 async def build_block(starters: list[dict], bench: list[dict], *, league: dict | None,
                       rosters: list[dict] | None, mine: dict | None, db, season: int | None,
                       week: int | None, now: datetime | None = None,
-                      budget: float = FREE_AGENT_BUDGET_SECONDS) -> dict:
+                      budget: float = FREE_AGENT_BUDGET_SECONDS,
+                      free_agents: list[dict] | None = None) -> dict:
     """`plan_contingencies` with the free agents read (bounded) when a starter
-    is at risk. Never raises."""
+    is at risk -- or handed in as ``free_agents`` by a caller that has
+    projected the pool already (`free_agent_rows`). Never raises."""
     now = now or _now()
-    free_agents: list[dict] | None = None
     note = None
     if db is not None and any(not s.get("news_flags") for s in starters):
         try:
@@ -985,7 +1096,9 @@ async def build_block(starters: list[dict], bench: list[dict], *, league: dict |
             logger.debug(f"[late_risk] news flags unavailable: {e}")
     positions = needed_positions(starters)
     open_spots = open_roster_spots(league or {}, mine or {}) if league and mine else None
-    if positions and league and rosters is not None and season and week:
+    if not positions:
+        free_agents = None
+    elif free_agents is None and league and rosters is not None and season and week:
         try:
             free_agents = await asyncio.wait_for(
                 free_agent_options(league, rosters, db, int(season), int(week), positions, now),

@@ -22,6 +22,7 @@ from .errors import create_success_response
 from .game_clock import progress_of, settle, week_games
 from .injury_match import (
     build_injury_index,  # noqa: F401  (re-exported: tests and callers import it from here)
+    carry_window,
     designation_cleared_by,
     final_report_for,
     find_report,
@@ -172,10 +173,14 @@ def _build_player(
     # consulted, worst case wins — see `resolve_injury`.
     news = status_news(db, row, team)
     final = final_report_for(db, row, team, season=season, week=week)
-    injury = resolve_injury(row, injury_index or {}, team, news, final)
-    report_status = (find_report(row, injury_index or {}, team) or {}).get("injury_status")
+    # Not `or {}`: an index without report rows is empty and still carries the
+    # teams' status windows.
+    index = injury_index if injury_index is not None else {}
+    injury = resolve_injury(row, index, team, news, final)
+    report_status = (find_report(row, index, team) or {}).get("injury_status")
     stale = designation_cleared_by(sleeper_injury_status(row),
-                                   None if report_status == "Active" else report_status, final, news)
+                                   None if report_status == "Active" else report_status, final, news,
+                                   carry_window(injury_index, team))
     if stale:
         player["designation_cleared"] = {"sleeper_status": sleeper_injury_status(row), "basis": stale}
     if injury:
@@ -881,8 +886,10 @@ async def get_weekly_briefing(
             for p in my_inputs
             if (p.get("injury_detail") or {}).get("carried_over")
         ],
-        # Sleeper designations the team has since dropped (off the final
-        # practice report, or news saying so): priced as healthy.
+        # Sleeper designations that no longer hold: priced as healthy. `basis`
+        # says why -- final_report (off the team's final practice report),
+        # news (a report saying so), returned_in_game (set while he was
+        # questionable to return in the team's last game, and he came back).
         "designations_cleared": [
             {"player": p["name"], **p["designation_cleared"]}
             for p in my_inputs if p.get("designation_cleared")

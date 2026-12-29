@@ -196,17 +196,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   parameter narrows the answer to one roster, or to one matchup including the
   opponent's side, and `detail="full"` returns the previous shape with the
   per-player enrichment. Internal callers are unchanged.
-- **`late_game_risk.at_risk[].waiver_claims`** lists players on waivers who
-  would beat every bench player and every instant add for the slot and whose
+- **`late_game_risk.at_risk[].waiver_claims`** lists players on waivers whose
   claim processes before both kickoffs, each with `claim_processes_at` and
-  `unlocked_at_his_inactives`. Early
-  in the week nearly every unrostered player is locked on waivers, so the plan
-  used to name no free agent at all. The summary names the best of them. The
-  keep / swap / wait recommendation does not count on them, because a claim
-  cannot wait for the inactives and can go to a manager ahead in the waiver
-  order.
+  `unlocked_at_his_inactives`. A player qualifies when he would beat every
+  bench player and every instant add for the slot, or when he is still
+  unlocked at the starter's inactives and beats the fallback the plan has.
+  Early in the week nearly every unrostered player is locked on waivers, so
+  the plan used to name no free agent at all.
+- **The late-game plan weighs those claims.** Each row carries
+  `expected_points`, which is what the plan is worth if the claim goes
+  through, and `gain`, which is what that adds to the recommendation without
+  the claim. `role` says how the claimed player is used: as the fallback once
+  the starter's inactives are out, or as the starter when he locks before
+  that or projects above the starter's points if active. On a full roster the
+  row names the `drop`, and a claim for which nobody can be dropped has no
+  gain. A claim cannot wait for the inactives and can go to a manager ahead in
+  the waiver order, so it does not change the keep / swap / wait
+  recommendation. When the best claim adds 0.5 points or more, it is the
+  first step of the plan: `options.claim` and `claim` describe it,
+  `claim.otherwise` is the recommendation in case the claim loses, the
+  summary starts with the claim, and `decision_deadline` is the time by which
+  it has to be entered. Two starters at risk never count on the same claim.
+- **`get_waiver_targets` has the verdict `cover`.** A starter with an
+  availability question raises a second waiver question besides the lineup
+  gain, namely who takes his slot if he is ruled out. The tool now asks the
+  late-game planner with the pool it has already projected and lists every
+  claim that the plan prices at 0.5 expected points or more. Such a target
+  carries `covers` with the starter, his P(plays), the `role`, the plan's
+  `expected_points` and the `gain`. It is ranked by lineup gain plus cover
+  gain. Its worth is "medium" at a cover gain of 0.5 or more and "high" at
+  3.0 or more (`waiver_rules.horizon_worth`, `driven_by: "cover"`), so
+  `claims_worth_making` includes it when the waiver strategy says to claim.
+  In the last two weeks of the season the cover gain also counts when the
+  drop is paired. The message names the starters that are covered.
 
 ### Fixed
+
+- **Week 17 follow-ups: designations from a game in progress, cover claims.**
+  - A "Questionable" that Sleeper set during a game no longer outlives the
+    player's return to that game. The news classifier has two flags for notes
+    from a game in progress, `returned_to_game` and `left_game`. From a
+    team's kickoff until the first practice report of its next game, Sleeper's
+    Questionable or Doubtful is cleared when a return note from that game is on
+    file and no later note reports a new doubt, an exit or a ruling
+    (`news_signals.returned_in_game`; `designations_cleared` in the briefing
+    gives the basis `returned_in_game`). Woody Marks hurt an ankle before
+    halftime on Thursday of week 16 and came back for the second half. Four
+    days later he was still priced as questionable for week 17. An Out that is
+    carried over as an open question is not affected, and a designation in the
+    team's own report still counts.
+  - `get_waiver_targets` did not list the claim that the briefing's late-game
+    plan recommended. In the week-17 final the plan for Mike Evans
+    (questionable) named Harrison Wallace III as the fallback to claim, and the
+    waiver list for the same roster left him out because he beat nobody who
+    was starting. Both tools now read the same plan (see `cover` under
+    Changed).
+  - The briefing, the waiver targets and the trade finder lost the status
+    windows of an injury index that had no report rows (`injury_index or {}`
+    on an empty index). They now keep the index.
 
 - **Week 17 review: stale availability news, usage, waiver timing.**
   - An availability flag from the news ends with the game it was written for.
