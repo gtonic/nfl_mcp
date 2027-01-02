@@ -723,11 +723,44 @@ def recency_weight(reported, now: datetime | None = None) -> float:
     return round(0.5 ** (age / HALF_LIFE_DAYS), 3)
 
 
+# "with CB Quinyon Mitchell (quad) ruled out and DT Jalen Carter (neck) deemed
+# doubtful": first and last name right before the phrase, introduced by the
+# position or followed by the injury. A last name alone ("Noku (shoulder)")
+# may be the owner's, misspelled.
+_POSITION = (r"(?:QB|RB|FB|WR|TE|OL|OT|LT|RT|OG|LG|RG|C|DL|DE|DT|NT|EDGE|LB|ILB|OLB|MLB|DB|CB|S|FS"
+             r"|SS|K|PK|P|LS|(?i:quarterback|(?:running |defensive |full|corner|line|tail)back"
+             r"|wide receiver|wideout|receiver|tight end|tackle|guard|defensive end|center|lineman"
+             r"|edge rusher|pass rusher|safety|kicker|punter))")
+_FULL_NAME = (r"[A-Z][\w.'\-]+\s+(?:St\.\s+)?[A-Z][\w.'\-]+"
+              r"(?:\s+(?:Jr\.?|Sr\.?|II|III|IV|V))?")
+_INJURY_NOTE = r"\s*\([^()]{1,30}\)"
+_STRANGER_RE = re.compile(
+    rf"(?:\b{_POSITION}\s+(?P<titled>{_FULL_NAME})(?:{_INJURY_NOTE})?"
+    rf"|(?<![\w.'\-])(?P<injured>{_FULL_NAME}){_INJURY_NOTE})"
+    r"(?:\s+(?:is|was|has|have|been|being|be|are|were|also|already|officially|both|all|now"
+    r"|still|deemed|considered|listed|as|declared|expected|to|will|remains?|likely))*\s*\Z")
+
+
+def _stranger(before: str, names: dict[str, str | None], owner_last: str) -> bool:
+    """Whether the phrase follows a player who is neither the blurb's owner
+    nor a known teammate: an opponent, or a position without fantasy
+    relevance."""
+    m = _STRANGER_RE.search(before) if owner_last else None
+    if not m:
+        return False
+    words = [re.sub(r"'s?$", "", w.lower())
+             for w in _WORD_RE.findall(m.group("titled") or m.group("injured"))]
+    return not any(w == owner_last or w in names for w in words)
+
+
 def _subject(before: str, owner: str, names: dict[str, str | None],
              owner_last: str = "") -> str | None:
     """Whose clause it is: the last known last name before the phrase in the
     sentence (``names``: last name -> player key, None when two teammates
-    share it), else the blurb's owner. None when that name is ambiguous."""
+    share it), else the blurb's owner. None when that name is ambiguous, or
+    when the phrase follows a player who is not on the team's list."""
+    if _stranger(before, names, owner_last):
+        return None
     last: str | None = owner
     prev = ""
     for m in _WORD_RE.finditer(before):
