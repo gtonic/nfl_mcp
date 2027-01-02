@@ -232,6 +232,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An opponent's injury is no longer charged to the player a note is about.**
+  "with CB Quinyon Mitchell (quad) ruled out and DT Jalen Carter (neck) deemed
+  doubtful" closed a note about Keenan Allen and put his chance to play at 0 in
+  week 17. A phrase right after a full name that is neither his nor a known
+  teammate's, introduced by a position or followed by an injury in parentheses,
+  is now dropped. Of 24,185 stored notes eleven flags went away, all of them
+  wrong; precision and recall on the labelled notes did not change.
 - **Week 17 follow-ups: designations from a game in progress, cover claims.**
   - A "Questionable" that Sleeper set during a game no longer outlives the
     player's return to that game. The news classifier has two flags for notes
